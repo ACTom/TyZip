@@ -85,6 +85,30 @@ begin
   end;
 end;
 
+procedure TestDragSelection;
+var
+  One, Two, Picked: TStringArray;
+begin
+  { The listing collapses a multi-selection to the row under the pointer on
+    mouse DOWN, and a drag starts from that same press: reading the selection
+    when the pointer has moved would drag one entry out of a multi-selection. }
+  One := ['docs/a.txt'];
+  Two := ['docs/a.txt', 'other.txt'];
+  Picked := TzDragSelection(One, Two);
+  EqInt(Length(Picked), 2, 'selection: the press-time set wins');
+  Picked := TzDragSelection(One, nil);
+  EqInt(Length(Picked), 1, 'selection: no press-time set, the listing is right');
+  Picked := TzDragSelection(nil, nil);
+  EqInt(Length(Picked), 0, 'selection: nothing selected at all');
+
+  { The end-to-end shape of the bug: the collapsed selection carries one root,
+    the captured one carries both. }
+  R := TzDragOutRoots(E, TzDragSelection(One, Two));
+  EqInt(Length(R), 2, 'selection: the drag carries both entries');
+  R := TzDragOutRoots(E, One);
+  EqInt(Length(R), 1, 'selection: the collapsed selection carries one');
+end;
+
 procedure TestUnknownAndEmpty;
 begin
   R := TzDragOutRoots(E, []);
@@ -107,6 +131,7 @@ begin
   TestFileRoots;
   TestFolderRoot;
   TestUnknownAndEmpty;
+  TestDragSelection;
 
   WriteLn;
   WriteLn(Format('PASSED %d, FAILED %d', [Passes, Fails]));

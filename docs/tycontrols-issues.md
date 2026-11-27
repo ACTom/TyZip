@@ -194,3 +194,69 @@ Result.IndentPx := MulDiv(AContentInset + (ALevel + Ord(AShowRoot)) * AIndent, A
 令牌命名为 `--treeview-content-inset`，配一个同名 published 属性。改这一处，图标、文字、展开按钮和树线会一起移动，因为它们都锚在 `IndentPx` 上；当普通列表用的树也能和 `TTyListView` 的行对齐（后者的单元格带 `--listview-text-margin`）。
 
 如果不想新增属性，把现有的文字内边距令牌同样作为主列的前导内边距应用，两者就已经能对齐。
+
+---
+
+# Issue 3
+
+## Title
+
+A plain mouse press collapses a multi-selection to the pressed row, so a drag started by that press carries one item
+
+## Labels
+
+`bug`
+
+## Body
+
+## Symptom
+
+Select several rows in a `TTyCustomListView` (`MultiSelect := True`), press the mouse on one of the selected rows and drag. The selection visible under the pointer collapses to that row the moment the button goes down, and whatever the host reads when the pointer has moved sees one row — so a drag out of the list carries one item, not the set the user selected. Native file managers defer the collapse to mouse up for exactly this reason: press, drag → carry the whole selection; press, release → select the pressed row only.
+
+## Cause
+
+`source/tyControls.ListView.pas`, `TTyCustomListView.ItemMouseSelect` (~3951): with no Shift/Ctrl it calls `SetSingleSelection(AItem)`, and `MouseDown` (~4073) calls it on the press, before any drag threshold exists:
+
+```pascal
+procedure TTyCustomListView.ItemMouseSelect(AItem: Integer; Shift: TShiftState);
+begin
+  ...
+  else
+    SetSingleSelection(AItem);
+end;
+```
+
+There is no "pressed on an already-selected row" state, so the control cannot postpone the collapse.
+
+## Fix
+
+Add the pressed-but-not-yet-released case: on `MouseDown`, when the press lands on an already-selected item with no modifier and `SelCount > 1`, record the pending collapse and leave the selection alone; on `MouseUp`, if no drag started, apply it (`SetSingleSelection(FPressedItem)`). A drag started in between keeps the selection it began with. This is what Explorer and Finder do, and it needs no application-side workaround.
+
+Until then, a host that drags out of the list has to capture the selection from its `OnMouseDown` handler (fired by `inherited MouseDown` before the collapse) and use that captured set when the drag actually starts.
+
+---
+
+## 现象
+
+在 `TTyCustomListView` 里（`MultiSelect := True`）多选几行，按住其中一行开始拖：按钮一按下，选中的高亮就塌成指针下的那一行；等指针移动、宿主去读选择时只剩一行——于是从列表拖出去只带了一个条目，而不是用户选的那一组。原生文件管理器正是为此把“塌成单选”延后到抬起鼠标：按下就拖 → 带走整个选择；按下就松开 → 只选按下的那一行。
+
+## 原因
+
+`source/tyControls.ListView.pas` 的 `TTyCustomListView.ItemMouseSelect`（约 3951 行）：没有 Shift/Ctrl 时直接 `SetSingleSelection(AItem)`，而 `MouseDown`（约 4073 行）在按下阶段就调用它，那时还没有拖动阈值：
+
+```pascal
+procedure TTyCustomListView.ItemMouseSelect(AItem: Integer; Shift: TShiftState);
+begin
+  ...
+  else
+    SetSingleSelection(AItem);
+end;
+```
+
+控件里没有“按在已选中行上、尚未抬起”这个状态，所以没法延后这次塌缩。
+
+## 修复
+
+补上“按下未抬起”这一态：`MouseDown` 落在已选中的条目、无修饰键且 `SelCount > 1` 时，记下待执行的塌缩但不改选择；`MouseUp` 时若中间没有开始拖动，再执行 `SetSingleSelection(FPressedItem)`。期间开始拖动则保留拖动起点的选择。这正是 Explorer 与 Finder 的行为，应用侧不需要再绕。
+
+在那之前，从列表往外拖的宿主只能在 `OnMouseDown` 里先抓一份选择（`inherited MouseDown` 会先触发该事件，早于塌缩），真正开始拖动时用这份快照。

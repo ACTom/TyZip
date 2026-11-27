@@ -33,10 +33,28 @@ type
 function TzDragOutRoots(const AEntries: TArchiveEntries;
   const ARootNames: array of string): TDragOutRoots;
 
+{ The archive paths a drag carries.
+
+  The listing collapses a multi-selection to the row under the pointer on mouse
+  DOWN (TyControls ListView.ItemMouseSelect -> SetSingleSelection), and the drag
+  starts from that same press. Reading the selection once the pointer has moved
+  therefore sees one row and would drag one entry out of a multi-selection. The
+  window captures the selection before the press is applied and passes it as
+  APreserved; a press that landed on an already-selected row without a modifier
+  means the user is dragging what was selected. APreserved is empty for every
+  other press (another row, a modifier held, nothing selected before), and then
+  the listing's own answer is the right one. }
+function TzDragSelection(const ACurrent, APreserved: TStringArray): TStringArray;
+
 { The last segment of an archive path: "docs/a.txt" -> "a.txt". }
 function TzDragOutBaseName(const AName: string): string;
 
 implementation
+
+function TzDragSelection(const ACurrent, APreserved: TStringArray): TStringArray;
+begin
+  if Length(APreserved) > 0 then Result := APreserved else Result := ACurrent;
+end;
 
 function TzDragOutBaseName(const AName: string): string;
 var
