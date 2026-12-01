@@ -13,6 +13,9 @@ hash), and any item that failed.
 ## Launch and navigation
 
 - [ ] App starts without a crash; window and menu bar appear in the OS language.
+- [ ] The custom title bar sits at the top and the content fills the window below
+      it: no extra inset or clipped edge, and dragging the window edges resizes it
+      (the form holds its controls directly since the 4.x TyControls migration).
 - [ ] Toolbar and menus are enabled/disabled as expected with no archive open.
 - [ ] Back / Forward / Up move between folders; hidden files toggle works.
 - [ ] Name filter narrows the current folder; clearing it restores the list.
@@ -31,6 +34,10 @@ hash), and any item that failed.
 - [ ] Click a folder row in the left archive tree: the listing switches to that
       folder (arrow keys do the same); clicking the expander chevron only
       expands/collapses, it does not navigate.
+- [ ] Select several entries (Ctrl/Cmd-click, then Shift-click) and drag them to
+      Finder or the desktop in one gesture: **every** selected entry is extracted,
+      not just the one the drag started on; the existing selection stays
+      highlighted while the button is down.
 
 ## ZIP file-name encoding
 
