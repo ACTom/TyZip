@@ -10,7 +10,7 @@ TyZip 是 macOS 归档管理器（Lazarus / Free Pascal + LCL Cocoa），压缩�
 |---|---|
 | macOS 11+ | 部署目标 11.0；三份二进制（应用、`libtz7z.dylib`、`7z.so`）都必须以 minos 11.0 构建 |
 | fpcupdeluxe（FPC 3.2.3 / Lazarus 4.8） | 唯一工具链来源；系统 FPC（`/usr/local`、brew）不参与构建 |
-| TyControls 3.99 | 已安装进 Lazarus 包路径，工程引用 `tycontrols` 包；源码在 `~/Projects/TyControls`，本仓库不含其源码 |
+| TyControls 4.x（main） | 已安装进 Lazarus 包路径，工程引用 `tycontrols` 包；源码在 `~/Projects/TyControls`，本仓库不含其源码。4.x 起 `TTyFormSurface` 废弃：已迁移的窗体把标题栏和控件直接放在窗体上（见其 `docs/controls/ttyform.md` 的「从 3.x 过来：Surface」）。 |
 | Xcode Command Line Tools | `clang++`、`install_name_tool`、`codesign`（打包脚本另用 `strip`、`ditto`） |
 | `vendor/7zip-26.03/` | 仓库内已有的官方 7-Zip 源码 |
 

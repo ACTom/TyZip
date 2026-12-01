@@ -12,7 +12,7 @@ uses
   Clipbrd,
   BGRABitmap, BGRABitmapTypes,
   tyControls.Types, tyControls.Controller, tyControls.BuiltinThemes, tyControls.Form,
-  tyControls.FormSurface, tyControls.Panel,
+  tyControls.Panel,
   tyControls.Button, tyControls.GlyphButtons, tyControls.IconFont, tyControls.ImageDraw,
   tyControls.Icons.Lucide, tyControls.ToolBar, tyControls.TyLabel,
   tyControls.Edit, tyControls.ComboBox, tyControls.CheckBox, tyControls.ListBox,
@@ -114,7 +114,6 @@ type
     FFormats: TFormatInfoArray;
     FReady: Boolean;
 
-    FSurface: TTyFormSurface;
     FTitleBar: TTyTitleBar;
     FMenuBar: TTyMenuBar;
     FMainMenu: TMainMenu;
@@ -1061,7 +1060,7 @@ begin
   if FFsList <> nil then FFsList.TabOrder := 1;
   if FArcList <> nil then FArcList.TabOrder := 2;
   if FPreviewPanel <> nil then FPreviewPanel.TabOrder := 3;
-  { Inside FSurface: the listings' container first, then the chrome around it. }
+  { Inside the form: the listings' container first, then the chrome around it. }
   if FContent <> nil then FContent.TabOrder := 0;
   if FSidePanel <> nil then FSidePanel.TabOrder := 1;
   if FPathPanel <> nil then FPathPanel.TabOrder := 2;
@@ -1268,18 +1267,14 @@ begin
   TyDefaultController.ThemeName := 'default';
   Self.Controller := TyDefaultController;
 
-  { TTyForm content host + custom title bar + menu bar (the toolwindows example's
-    structure; on macOS TTyForm hands the TMainMenu to the global menu bar). }
-  FSurface := TTyFormSurface.Create(Self);
-  FSurface.Parent := Self;
-  FSurface.Align := alClient;
-  FSurface.Name := 'Surface';
-
+  { The form holds the title bar and the content directly: 4.x TTyForm dropped the
+    3.x TTyFormSurface and paints its own client area (macOS hands the TMainMenu to
+    the global menu bar). }
   FMainMenu := TMainMenu.Create(Self);
   FMainMenu.Name := 'MainMenu1';
 
   FTitleBar := TTyTitleBar.Create(Self);
-  FTitleBar.Parent := FSurface;
+  FTitleBar.Parent := Self;
   FTitleBar.Align := alTop;
   FTitleBar.Height := 36;
   FTitleBar.Caption := rsAppName;
@@ -1301,7 +1296,7 @@ begin
     It is created before the toolbar; explicit Top values put the toolbar ABOVE it
     (LCL's alTop stack sorts its children by Top). }
   FPathPanel := TTyPanel.Create(Self);
-  FPathPanel.Parent := FSurface;
+  FPathPanel.Parent := Self;
   FPathPanel.Align := alTop;
   FPathPanel.Height := 44;
   FPathPanel.Top := 96;
@@ -1385,7 +1380,7 @@ begin
 
   { Toolbar: big buttons with the glyph stacked ABOVE the caption. }
   FToolBar := TTyToolBar.Create(Self);
-  FToolBar.Parent := FSurface;
+  FToolBar.Parent := Self;
   FToolBar.Align := alTop;
   FToolBar.Top := 36;
   FToolBar.Height := 52;
@@ -1419,13 +1414,13 @@ begin
   FConvertBtn.Left := X; Inc(X, FConvertBtn.Width + 8);
 
   FStatus := TTyStatusBar.Create(Self);
-  FStatus.Parent := FSurface;
+  FStatus.Parent := Self;
   FStatus.Align := alBottom;
   FStatus.Height := 26;
   FStatus.SimplePanel := True;
 
   FSidePanel := TTyPanel.Create(Self);
-  FSidePanel.Parent := FSurface;
+  FSidePanel.Parent := Self;
   FSidePanel.Align := alLeft;
   FSidePanel.Width := 260;
   FSidePanel.Caption := '';
@@ -1483,7 +1478,7 @@ begin
     nothing. Starting it beyond the sidebar makes the first layout pass put it to
     the sidebar's right, which is where a splitter resizes the sidebar. }
   FSplitter := TTySplitter.Create(Self);
-  FSplitter.Parent := FSurface;
+  FSplitter.Parent := Self;
   FSplitter.Left := 1000;
   FSplitter.Width := 5;
   FSplitter.MinSize := 180;
@@ -1493,7 +1488,7 @@ begin
   FSplitter.OnMouseUp := @SideSplitterReleased;
 
   FContent := TTyPanel.Create(Self);
-  FContent.Parent := FSurface;
+  FContent.Parent := Self;
   FContent.Align := alClient;
   FContent.Caption := '';
 
