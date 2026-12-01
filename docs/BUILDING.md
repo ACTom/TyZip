@@ -140,7 +140,7 @@ SKIP_APP_BUILD=1 tests/run_all.sh   # 已有应用构建时只跑套件
 `tests/run_all.sh` 默认先用 lazbuild（`--pcp` + `--lazarusdir`，Default 模式）构建应用，再依次跑两个套件。应用构建写共享的 `lib/`，所以用 `.tyzip-build.lock` 串行；套件各自用 `$TMPDIR` 下的私有输出目录，可以并行。
 
 - `tests/run_engine_tests.sh`：**自动发现** `tests/unit_*.pas` 与 `tests/api_*.pas`，排除 `api_test`（手工诊断工具，接受路径参数）和 `unit_preview`（归预览套件）。当前应为 `== engine: 52 passed, 0 failed`（数字随测试文件增加，以脚本输出为准）。编译只用 `src` + LazUtils，不建窗体。
-- `tests/run_preview_tests.sh`：显式 `PROGS` 列表——`preview_syntax_check`、`editor_integration`、`unit_preview`、`tree_selection_events`，当前应为 `== preview: 4 passed, 0 failed`。它链接 LCL/SynEdit/TyControls，但不开窗口（无界面 `TSynEdit`、真实 `TTyTreeView`）。
+- `tests/run_preview_tests.sh`：显式 `PROGS` 列表——`preview_syntax_check`、`editor_integration`、`unit_preview`、`unit_services_paths`、`tree_selection_events`、`ui_focus_guard`，当前应为 `== preview: 6 passed, 0 failed`。它链接 LCL/SynEdit/TyControls，但不开窗口（无界面 `TSynEdit`、真实 `TTyTreeView`）。
 
 只有每个程序都构建成功且退出码为 0 才算通过；`run_all.sh` 两个套件都过后打印 `ALL GREEN`，否则打印 `FAILURES` 并以非 0 退出。工具链默认取 fpcupdeluxe，可用 `FPCUP=` 或分别用 `FPC=... LAZARUS_DIR=... LAZARUS_PCP=... BGRA_LIB=... TYCONTROLS_LIB=...` 覆盖；测试程序要求 `lib/libtz7z.dylib` 与 `lib/7z.so` 已存在（`testenv.sh` 会把它们复制到测试输出目录）。**测试必须保持无界面**：不弹窗、不依赖执行顺序、不依赖残留构建产物。
 
