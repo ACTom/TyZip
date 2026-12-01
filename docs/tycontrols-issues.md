@@ -203,6 +203,8 @@ Result.IndentPx := MulDiv(AContentInset + (ALevel + Ord(AShowRoot)) * AIndent, A
 
 A plain mouse press collapses a multi-selection to the pressed row, so a drag started by that press carries one item
 
+> **Fixed upstream** in `9d31c112` (*fix(listview, treeview): a press on a selected row keeps a multi-selection until the button is released*, #253, 2026-11-29). TyZip now builds against TyControls `main` and its own press-time snapshot workaround (added while 3.0.4 was current) has been removed.
+
 ## Labels
 
 `bug`

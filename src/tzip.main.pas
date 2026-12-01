@@ -156,12 +156,6 @@ type
       threshold starts the Cocoa promise drag. }
     FArcDragArmed: Boolean;
     FArcDragStart: TPoint;
-    { The archive paths selected when a press landed on an already-selected row.
-      The listing collapses a multi-selection to that row while handling the
-      press (before the drag threshold is crossed), so the drag has to carry this
-      instead of the collapsed selection. Empty when the press was anywhere
-      else. }
-    FArcDragPreserved: TStringArray;
     { Bridges the list's data requests to this form's methods. }
     FArcSource: TArcCallbackSource;
     FArcListCallbacks: TArcListCallbacks;
@@ -4696,23 +4690,9 @@ end;
 
 procedure TMainForm.ArcListMouseDown(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
-var
-  Idx: Integer;
 begin
   FArcDragArmed := (Button = mbLeft) and (FMode = nkArchive) and (FCtx <> nil);
   FArcDragStart := Point(X, Y);
-  { This runs before the listing applies the press (TyControls calls inherited
-    MouseDown, which fires OnMouseDown, and only then sets the selection), so the
-    selection is still the one the user made. Keep it for the drag a press on an
-    already-selected row may start; see TzDragSelection. }
-  FArcDragPreserved := nil;
-  if FArcDragArmed and (not (ssShift in Shift)) and (not (ssCtrl in Shift)) and
-     (not (ssDouble in Shift)) and (ArcSelectedRows > 1) then
-  begin
-    Idx := FArcList.GetItemAt(X, Y);
-    if (Idx > 0) and (Idx <= High(FListing)) and FArcList.Selected[Idx] then
-      FArcDragPreserved := SelectedArchiveRootNames;
-  end;
 end;
 
 procedure TMainForm.ArcListMouseMove(Sender: TObject; Shift: TShiftState;
@@ -4733,7 +4713,6 @@ procedure TMainForm.ArcListMouseUp(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 begin
   FArcDragArmed := False;
-  FArcDragPreserved := nil;
 end;
 
 { Start the Cocoa file-promise drag for the selected entries. The promise
@@ -4747,8 +4726,7 @@ var
 begin
   {$IFDEF DARWIN}
   if (FCtx = nil) or (FMode <> nkArchive) or (FArcList = nil) then Exit;
-  Names := TzDragSelection(SelectedArchiveRootNames, FArcDragPreserved);
-  FArcDragPreserved := nil;
+  Names := SelectedArchiveRootNames;
   if Length(Names) = 0 then Exit;
   Roots := TzDragOutRoots(FCtx.Entries, Names);
   if Length(Roots) = 0 then Exit;
