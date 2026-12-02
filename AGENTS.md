@@ -24,9 +24,10 @@ macOS 归档管理器（打开、浏览、创建、解压、预览、搜索压�
 tests/run_all.sh     # 构建应用 + engine/preview 两套测试；退出码 0 即通过
 scripts/ci.sh        # 发布门禁：测试 + plist/shell 检查 + minos 11.0 + 打包 bin/TyZip.app；最后一行 CI OK
 scripts/release.sh   # Release 构建 → dist/TyZip-<ver>-<arch>.zip；缺 arm64 交叉编译器时加 SKIP_ARM64=1
+scripts/update_tycontrols.sh  # 同步 TyControls 并重编包：现跟 main；4.0 发布后改用其稳定 tag
 ```
 
-工具链只用 fpcupdeluxe（FPC 3.2.3 / Lazarus 4.8）；系统 FPC 和 brew 不参与构建。构建模式、发布配置、arm64 交叉、语言包与排错见 `docs/BUILDING.md`。
+工具链只用 fpcupdeluxe（FPC 3.2.3 / Lazarus 4.8）；系统 FPC 和 brew 不参与构建。TyControls 现跟 `main`（4.0 发布后改跟稳定 tag，见 `docs/BUILDING.md` 的「TyControls 的版本策略」），改完依赖记得重编包。构建模式、发布配置、arm64 交叉、语言包与排错见 `docs/BUILDING.md`。
 
 发布 GitHub Release 走 API：打 `v<version>` tag，建 release 正文取 `CHANGELOG.md` 对应版本段，再上传 `dist/TyZip-<ver>-<arch>.zip`。PAT 放在本机 `~/.config/tz/gh-token`（权限 600，只在本机、不进仓库，用户明确要求长期复用）。
 

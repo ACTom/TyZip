@@ -10,7 +10,7 @@ TyZip 是 macOS 归档管理器（Lazarus / Free Pascal + LCL Cocoa），压缩�
 |---|---|
 | macOS 11+ | 部署目标 11.0；三份二进制（应用、`libtz7z.dylib`、`7z.so`）都必须以 minos 11.0 构建 |
 | fpcupdeluxe（FPC 3.2.3 / Lazarus 4.8） | 唯一工具链来源；系统 FPC（`/usr/local`、brew）不参与构建 |
-| TyControls 4.x（main） | 已安装进 Lazarus 包路径，工程引用 `tycontrols` 包；源码在 `~/Projects/TyControls`，本仓库不含其源码。4.x 起 `TTyFormSurface` 废弃：已迁移的窗体把标题栏和控件直接放在窗体上（见其 `docs/controls/ttyform.md` 的「从 3.x 过来：Surface」）。 |
+| TyControls 4.x（开发期跟 `main`） | 已安装进 Lazarus 包路径，工程引用 `tycontrols` 包；源码在 `~/Projects/TyControls`，本仓库不含其源码。4.x 起 `TTyFormSurface` 废弃：窗体把标题栏和控件直接放在窗体上（见其 `docs/controls/ttyform.md` 的「从 3.x 过来：Surface」）。版本策略见下节。 |
 | Xcode Command Line Tools | `clang++`、`install_name_tool`、`codesign`（打包脚本另用 `strip`、`ditto`） |
 | `vendor/7zip-26.03/` | 仓库内已有的官方 7-Zip 源码 |
 
@@ -22,6 +22,15 @@ LAZARUS="$HOME/fpcupdeluxe/lazarus"
 LAZBUILD="$HOME/fpcupdeluxe/lazarus/lazbuild"
 PCP="$HOME/fpcupdeluxe/config_lazarus"                 # IDE 与测试构建的 Lazarus 配置
 ```
+
+## TyControls 的版本策略
+
+TyZip 编译依赖仓库之外的 TyControls（默认 `~/Projects/TyControls`，注册进 Lazarus 包路径，TyZip.lpi 引用已注册的 `tycontrols` 包）。策略按维护者决定：
+
+- **现在跟 `main`**：TyZip 用到的 4.x 窗框模型（`TTyFormSurface` 已废弃、窗体直接持有标题栏和控件）和列表多选「按下保留、抬起塌缩」修复（#253）目前只在 main 上。
+- **更新一条命令**：`scripts/update_tycontrols.sh` —— fast-forward 拉 main，用默认与 release 两套 Lazarus 配置重编 `tycontrols.lpk`，最后打印所用 commit。只拉源码不重编包是最常见的坑：TyZip 链接的是已注册包里的旧 `.ppu`，代码却在用新 API。
+- **4.0 发布后改跟稳定版本**：`scripts/update_tycontrols.sh v4.0.0`（检出 tag 并重编），同时把本节和上面的依赖行改成「TyControls 4.0.x」。脚本发现已有 4.0 tag 时会提示切换。
+- arm64 的包单位由交叉构建按需生成（`scripts/ci.sh`、`scripts/release.sh`），这里不需要单独步骤。
 
 ## 快速开始（全新克隆，x86_64 本机）
 
