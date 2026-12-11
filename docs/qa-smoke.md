@@ -39,6 +39,15 @@ hash), and any item that failed.
       not just the one the drag started on; the existing selection stays
       highlighted while the button is down.
 
+## Update / delete
+
+- [ ] Delete one file and one folder from a zip and from a 7z: the job finishes,
+      the rows disappear, and no error dialog appears ("Access violation" here
+      meant the remove-only job's missing source list was dereferenced).
+- [ ] Reopen the archive after the delete: the entries are really gone.
+- [ ] Set the archive comment on a zip and reopen it: the text is there (the
+      comment-only update is the same remove-only job shape).
+
 ## ZIP file-name encoding
 
 - [ ] Open a zip whose Chinese names are GBK bytes without the UTF-8 flag

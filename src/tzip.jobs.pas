@@ -683,7 +683,14 @@ var
   Set1: TZInputSet;
 begin
   AError := '';
-  Set1 := TzCollectInputs(AJob.FModify.Sources, AJob.FModify.ArcPrefix);
+  { A remove-only or comment-only update carries no source list at all: the
+    delete and comment commands build the job without one. Collecting from a nil
+    list dereferenced it, so every delete in the window failed with "Access
+    violation"; no list means no inputs. }
+  if AJob.FModify.Sources <> nil then
+    Set1 := TzCollectInputs(AJob.FModify.Sources, AJob.FModify.ArcPrefix)
+  else
+    Set1 := Default(TZInputSet);
   try
     Result := TzModify(AJob.FModify.Path, AJob.FModify.Password,
       AJob.FModify.Settings, AJob.FModify.RemoveIndices, Set1.Recs, AError,

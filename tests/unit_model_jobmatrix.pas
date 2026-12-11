@@ -442,8 +442,8 @@ begin
   try
     J.Path := Root + '/modify.zip';
     J.Settings := ZipSettings;
-    { The UI hands the job an empty list for a remove-only update; it never
-      leaves Sources nil. }
+    { An explicit empty list works too; the delete command leaves Sources nil
+      and relies on the executor treating that as "no inputs" (covered below). }
     J.Sources := TStringList.Create;
     J.RemoveIndices := TLongWordArray([1]);
     R := RunJob(J, Err);
@@ -452,6 +452,25 @@ begin
       'modify: the removed entry is gone');
     Check(Pos('a.txt', EntryNames(Root + '/modify.zip')) > 0,
       'modify: the other entry survived');
+  finally
+    J.Free;
+  end;
+
+  { The shape the delete command builds: a remove-only update with NO source
+    list at all. The executor dereferenced it and the worker reported "Access
+    violation" for every delete in the window. }
+  MakeZip(Root + '/modify-remove-only.zip');
+  J := TZJob.Create(jkModify);
+  try
+    J.Path := Root + '/modify-remove-only.zip';
+    J.Settings := ZipSettings;
+    J.RemoveIndices := TLongWordArray([1]);
+    R := RunJob(J, Err);
+    EqInt(R, TZ7Z_OK, 'modify: a remove-only job with no source list (' + Err + ')');
+    EqInt(Pos('b.txt', EntryNames(Root + '/modify-remove-only.zip')), 0,
+      'modify: the removed entry is gone without a source list');
+    Check(Pos('a.txt', EntryNames(Root + '/modify-remove-only.zip')) > 0,
+      'modify: the other entry survived without a source list');
   finally
     J.Free;
   end;
