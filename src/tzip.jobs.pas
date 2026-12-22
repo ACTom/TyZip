@@ -511,8 +511,7 @@ begin
   AError := '';
   if AJob.FExtract.Unwrap then
   begin
-    { Smart extraction opens through the archive context, so a compound archive
-      extracts the tree its inner archive holds instead of a bare inner stream. }
+    { Use the same archive layer as the listing, even for whole-archive jobs. }
     if AJob.FExtract.StripRoot = '' then
       Exit(TzExtractInContext(AJob.FExtract.Path, AJob.FExtract.Password,
         AJob.FExtract.Indices, AJob.FExtract.Dest, AError, AJob.FSink,

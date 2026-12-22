@@ -88,7 +88,7 @@ function TzBatchSkipStatus(ASkipped: Integer): string;
 implementation
 
 uses
-  tzip.i18n;
+  tzip.i18n, tzip.formats;
 
 function TzExternalOpenKind(const APath: string;
   AArchiveOpen: Boolean): TExternalOpenKind;
@@ -185,6 +185,9 @@ begin
   Result.Password := APassword;
   Result.Dest := ADest;
   Result.Indices := Copy(AIndices);
+  { The indices came from TzOpenContext, including in a plain/folder batch.
+    Re-open wrappers at the same level without reindexing ordinary archives. }
+  Result.Unwrap := TzIsTarWrapper(APath) or TzIsPureCompressionName(APath);
 end;
 
 function TzNewSmartExtractJob(const APath, ADisplayName, APassword, ADest,
@@ -197,16 +200,9 @@ end;
 
 function TzNewBatchExtractJob(const APath, ADest, APassword: string): TZJob;
 begin
-  Result := TZJob.Create(jkExtract);
-  Result.Path := APath;
-  Result.DisplayName := ExtractFileName(APath);
-  Result.Password := APassword;
-  if ADest <> '' then
-    Result.Dest := IncludeTrailingPathDelimiter(ADest)
-  else
-    Result.Dest := '';
   { No index list: a batch operation works on whole archives. }
-  Result.Indices := nil;
+  Result := TzNewExtractJob(APath, ExtractFileName(APath), APassword, ADest, nil);
+  if ADest <> '' then Result.Dest := IncludeTrailingPathDelimiter(ADest);
 end;
 
 function TzNewTestJob(const APath, ADisplayName, APassword: string;

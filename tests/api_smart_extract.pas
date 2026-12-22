@@ -9,7 +9,7 @@ program api_smart_extract;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils, Classes, Process, tzip.api, tzip.engine, tzip.extract,
-  tzip.jobs, tzip.commands;
+  tzip.jobs, tzip.commands, tzip.batch;
 
 var
   Fails, Passes: Integer;
@@ -122,6 +122,17 @@ begin
   Result := Result and (Length(Listing) > 0);
 end;
 
+function RunJob(J: TZJob): Boolean;
+var
+  R: Integer;
+  Err: string;
+begin
+  J.Start;
+  J.WaitFor;
+  Result := J.TakeResult(R, Err) and (R = TZ7Z_OK);
+  if not Result then WriteLn('job error: ', Err);
+end;
+
 procedure TestWrapperDestination;
 var
   Archive, Err, Dest: string;
@@ -139,6 +150,55 @@ begin
   finally
     Ctx.Free;
   end;
+end;
+
+procedure TestListedBatch(Mode: TBatchMode);
+var
+  Archive, Dest: string;
+  Entries: TExtractEntryArray;
+  Indices: TLongWordArray;
+  Paths: TStringList;
+  Batch: TBatchRun;
+  J: TZJob;
+begin
+  Check(BuildWrapper(Archive), 'plain batch: create wrapper');
+  Check(ListWrapper(Archive, Entries, Indices), 'plain batch: list inner TAR');
+  Dest := Root + '/batch-' + IntToStr(Ord(Mode));
+  Paths := TStringList.Create;
+  Paths.Add(Archive);
+  Batch := TBatchRun.Create(Paths, Dest, ecSkip, Mode);
+  try
+    if Mode = bmFolder then Dest := Dest + '/photos';
+    WriteText(Dest + '/photos/a.txt', 'existing');
+    Check(Batch.Resolve(Batch.StartNext, Entries, Indices, ecSkip),
+      'plain batch: keep unskipped inner indices');
+    J := TzNewExtractJob(Archive, 'photos.tar.gz', '', Batch[0].Dest,
+      Batch.CurrentIndices);
+    try
+      Check(RunJob(J), 'plain batch: indices match extracted archive');
+      EqStr(Trim(ReadText(Dest + '/photos/a.txt')), 'existing', 'plain batch: skip');
+      EqStr(Trim(ReadText(Dest + '/photos/sub/b.txt')), 'beta', 'plain batch: content');
+    finally J.Free; end;
+  finally
+    Batch.Free;
+    Paths.Free;
+  end;
+end;
+
+procedure TestQuickBatch;
+var
+  Archive, Dest: string;
+  J: TZJob;
+begin
+  Check(BuildWrapper(Archive), 'quick batch: create wrapper');
+  Dest := Root + '/quick-batch';
+  ForceDirectories(Dest);
+  J := TzNewBatchExtractJob(Archive, Dest, '');
+  try
+    Check(RunJob(J), 'quick batch: extract whole wrapper');
+    EqStr(Trim(ReadText(Dest + '/photos/sub/b.txt')), 'beta',
+      'quick batch: same inner tree as the listed batch');
+  finally J.Free; end;
 end;
 
 procedure TestWrapperExtractsInnerTree;
@@ -273,6 +333,9 @@ begin
 
   TestWrapperExtractsInnerTree;
   TestWrapperDestination;
+  TestListedBatch(bmPlain);
+  TestListedBatch(bmFolder);
+  TestQuickBatch;
   TestCommitRules;
   TestSmartJob;
 
