@@ -1,7 +1,7 @@
 # Manual smoke checklist
 
 The headless suites cover the engine, API, model/controller units and preview
-scanners, but not the window. Run this list before packaging a release or after
+scanners and archive navigation in a hidden window. Run this list before packaging a release or after
 touching `tzip.main.pas`, `tzip.ui.*`, `tzip.preview.pane.pas` or
 `tzip.dialogs.pas`. It takes about five minutes and catches the class of
 regression the unit tests cannot see. For the release gate, `scripts/ci.sh`

@@ -147,7 +147,7 @@ ABI v4 引入的详细进度通过 `tz7z_progress_sink` 传递（`struct_size` +
 - **新 UI 面板**：新建 `tzip.ui.*` 单元（TyControls 控件），在 `tzip.main` 的 `BuildUi` 里装配，把可测的状态与规则放进控制器单元，窗口只留接线。
 - **新归档命令**：命令构造放 `tzip.commands`（返回填好的 `TZJob`），确认/提示放 `tzip.dialogs`，完成动作放 `tzip.main` 的 handler 表；不要绕开 `TZJob` 直接调引擎。
 - **新平台后端**：实现 `tzip.platform` 暴露的函数集（图标、版本、内存、空闲时间、Open With 等）并新增对应 `{$IFDEF}` 单元；`tzip.platform_macos` 是 macOS 系统调用的唯一入口，`tzip.main` / `tzip.ui.menu` / `tzip.services_macos` 里只放菜单与服务的薄适配。Linux 分支目前仍是占位（沿用 macOS 实现），无法编译；当前交付仅 macOS。
-- **测试布局**：`tests/run_all.sh` 构建应用后跑两套。`tests/run_engine_tests.sh` 自动发现 `unit_*.pas` 与 `api_*.pas`（引擎/API/控制器/作业矩阵）；`tests/run_preview_tests.sh` 跑 `preview_syntax_check`、`editor_integration`、`unit_preview` 与 `tree_selection_events`。GUI 行为按 `docs/qa-smoke.md` 手工验收。
+- **测试布局**见 `docs/BUILDING.md`。`tests/run_all.sh` 构建应用后依次运行引擎和预览套件。前者覆盖引擎、API、控制器和连续作业，后者覆盖预览、控件和隐藏主窗口中的归档导航。可见窗口和 Finder 交互仍按 `docs/qa-smoke.md` 手工验收。
 
 ## 相关文档
 

@@ -11,7 +11,8 @@ program unit_model_jobmatrix;
     - cancel: a cancel request that the engine either honours (TZ7Z_E_CANCEL)
       or cannot see at all (open/list), which must stay a success. }
 uses
-  cthreads, SysUtils, Classes, tzip.api, tzip.engine, tzip.jobs, tzip.commands;
+  cthreads, SysUtils, Classes, tzip.api, tzip.engine, tzip.jobs, tzip.commands,
+  tzip.editwrite;
 
 var
   Fails, Passes: Integer;
@@ -49,6 +50,18 @@ begin
   finally
     L.Free;
   end;
+end;
+
+{ Compare entire small fixtures, including the archive's binary data. }
+function FileBytes(const APath: string): RawByteString;
+var
+  F: TFileStream;
+begin
+  F := TFileStream.Create(APath, fmOpenRead or fmShareDenyNone);
+  try
+    SetLength(Result, F.Size);
+    if F.Size > 0 then F.ReadBuffer(Result[1], F.Size);
+  finally F.Free; end;
 end;
 
 function ZipSettings: TCreateSettings;
@@ -436,7 +449,6 @@ procedure TestCreate;
 var
   J: TZJob;
   Err, OutPath: string;
-  S: TCreateSettings;
   R: Integer;
 begin
   OutPath := Root + '/created.zip';
@@ -467,10 +479,45 @@ begin
   finally
     J.Free;
   end;
+end;
 
+procedure TestCancelReplaceThenRetry;
+var
+  J, Retry: TZJob;
+  S: TCreateSettings;
+  OutPath, Dest, Err, Source, Late: string;
+  Previous, Input: RawByteString;
+  R: Integer;
+
+  function ReplacementStarted: Boolean;
+  var
+    SR: TSearchRec;
+  begin
+    Result := FindFirst(OutPath + '.tyzip-tmp-*', faAnyFile, SR) = 0;
+    FindClose(SR);
+  end;
+
+  { The bridge reserves its output after collecting the source tree. Pause
+    at the first progress callback so even a tiny fixture stays in flight. }
+  procedure StartPaused(AJob: TZJob);
+  var
+    Deadline: QWord;
+  begin
+    AJob.Pause;
+    AJob.Start;
+    Deadline := GetTickCount64 + 5000;
+    while not ReplacementStarted and (GetTickCount64 < Deadline) do Sleep(5);
+    Check(ReplacementStarted, 'replace: worker reached the temporary output');
+  end;
+
+begin
   OutPath := Root + '/created-cancel.zip';
-  DeleteFile(OutPath);
-  WriteText(Root + '/cancel/source.txt', 'keep me');
+  Check(MakeZip(OutPath), 'replace: create the previous archive');
+  Previous := FileBytes(OutPath);
+  Source := Root + '/cancel/source.txt';
+  Late := Root + '/cancel/arrived.txt';
+  WriteText(Source, 'keep me');
+  Input := FileBytes(Source);
   J := TZJob.Create(jkCreate);
   try
     J.Path := OutPath;
@@ -479,13 +526,37 @@ begin
     S := ZipSettings;
     S.DeleteSources := True;
     J.Settings := S;
-    J.RequestCancel;
-    R := RunJob(J, Err);
-    EqInt(R, TZ7Z_E_CANCEL, 'create: a cancel reaches the engine');
-    Check(FileExists(Root + '/cancel/source.txt'), 'create: cancel retains the source tree');
-  finally
-    J.Free;
-  end;
+    try
+      StartPaused(J);
+    finally J.RequestCancel; end;
+    J.WaitFor;
+    Check(J.TakeResult(R, Err) and (R = TZ7Z_E_CANCEL), 'create: a cancel reaches the engine');
+    Check(not ReplacementStarted, 'replace: cancel removes the partial archive');
+    Check(FileBytes(OutPath) = Previous, 'replace: cancel leaves the original archive byte-identical');
+    Check(FileBytes(Source) = Input, 'replace: cancel leaves the source intact despite delete-after');
+    Retry := J.Clone;
+  finally J.Free; end;
+  try
+    try
+      StartPaused(Retry);
+      WriteText(Late, 'not in the snapshot');
+    finally Retry.Resume; end;
+    Retry.WaitFor;
+    Check(Retry.TakeResult(R, Err) and (R = TZ7Z_OK), 'replace: retry the same request');
+    Check(not FileExists(Source), 'replace: only success removes the archived source');
+    Check(Trim(FileBytes(Late)) = 'not in the snapshot', 'replace: late arrival survives cleanup');
+    EqInt(Retry.DeleteFailures, 1, 'replace: report the remaining nonempty folder');
+    Check(not ReplacementStarted, 'replace: retry leaves no partial output');
+  finally Retry.Free; end;
+  Dest := Root + '/replace-out';
+  ForceDirectories(Dest);
+  J := TzNewBatchExtractJob(OutPath, Dest, '');
+  try
+    EqInt(RunJob(J, Err), TZ7Z_OK, 'replace: reopen the replacement');
+    Check(FileBytes(Dest + '/cancel/source.txt') = Input, 'replace: original bytes are recoverable');
+    Check(not FileExists(Dest + '/cancel/arrived.txt'), 'replace: late arrival was never archived');
+    Check(not FileExists(Dest + '/a.txt'), 'replace: no stale entry from the old archive');
+  finally J.Free; end;
 end;
 
 { --- jkModify ------------------------------------------------------------ }
@@ -634,6 +705,66 @@ begin
   finally J.Free; end;
 end;
 
+procedure TestRenameDuringEdit;
+var
+  Ctx: TArchiveContext;
+  Edit: TEditSession;
+  J, Pending: TZJob;
+  Path, Temp, Dest, Err: string;
+  Renamed: RawByteString;
+begin
+  Path := Root + '/rename-during-edit.zip';
+  Temp := Root + '/editor/pending.txt';
+  Dest := Root + '/rename-during-edit-out';
+  ForceDirectories(ExtractFileDir(Temp));
+  Check(MakeZip(Path, 'notes/a.txt'), 'pending edit: create same-name entries');
+  EqInt(TzOpenContext(Path, ExtractFileName(Path), '', nil, False, Root, Ctx, Err),
+    TZ7Z_OK, 'pending edit: open archive');
+  if Ctx = nil then Exit;
+  try
+    EqInt(TzExtractOne(Ctx.Archive, 1, Temp, '', Err), TZ7Z_OK, 'pending edit: extract editor copy');
+    Edit := StartEditSession(Path, 'notes/a.txt', Temp, Now);
+    WriteText(Temp, 'edited while the archive changed');
+    Check(FileWasEdited(Edit, Err), 'pending edit: detect a real change');
+    Pending := TzNewWriteBackJob(Ctx, ZipSettings, Edit.EntryPath, Edit.TempPath);
+  finally Ctx.Free; end;
+  Check(Pending <> nil, 'pending edit: capture original entry');
+  if Pending = nil then Exit;
+  try
+    J := TzNewRenameJob(Path, ExtractFileName(Path), '', ZipSettings,
+      Pending.RenameIndex, Edit.EntryPath, 'notes/renamed.txt');
+    try
+      EqInt(RunJob(J, Err), TZ7Z_OK, 'pending edit: rename before write-back starts');
+    finally J.Free; end;
+    Renamed := FileBytes(Path);
+    EqInt(RunJob(Pending, Err), TZ7Z_E_ARG, 'pending edit: refuse the stale entry index');
+    Check(FileBytes(Path) = Renamed, 'pending edit: rejected write leaves every archive byte intact');
+    Check(Trim(FileBytes(Temp)) = 'edited while the archive changed',
+      'pending edit: preserve unsaved work for recovery');
+  finally Pending.Free; end;
+
+  EqInt(TzOpenContext(Path, ExtractFileName(Path), '', nil, False, Root, Ctx, Err),
+    TZ7Z_OK, 'pending edit: reload changed archive');
+  if Ctx = nil then Exit;
+  try
+    J := TzNewWriteBackJob(Ctx, ZipSettings, 'notes/renamed.txt', Temp);
+  finally Ctx.Free; end;
+  Check(J <> nil, 'pending edit: explicitly choose the renamed entry');
+  if J = nil then Exit;
+  try
+    EqInt(RunJob(J, Err), TZ7Z_OK, 'pending edit: write-back with fresh indices');
+  finally J.Free; end;
+  ForceDirectories(Dest);
+  J := TzNewBatchExtractJob(Path, Dest, '');
+  try
+    EqInt(RunJob(J, Err), TZ7Z_OK, 'pending edit: extract final archive');
+    Check(FileBytes(Dest + '/notes/renamed.txt') = FileBytes(Temp), 'pending edit: recovered content');
+    Check(not FileExists(Dest + '/notes/a.txt'), 'pending edit: old name stays removed');
+    Check(FileBytes(Dest + '/a.txt') = FileBytes(Root + '/src/a.txt'),
+      'pending edit: root namesake is unchanged');
+  finally J.Free; end;
+end;
+
 procedure TestRename;
 var
   J: TZJob;
@@ -771,12 +902,14 @@ begin
   TestTest;
   TestExtractOne;
   TestCreate;
+  TestCancelReplaceThenRetry;
   TestDeleteCreatedTree;
   TestCreateKeepsUnpackedFiles;
   TestModify;
   TestRename;
   TestWriteBack;
   TestWriteBackMissingCopy;
+  TestRenameDuringEdit;
   TestConvert;
 
   ExecuteProcess('/bin/rm', ['-rf', Root]);

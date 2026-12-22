@@ -45,4 +45,14 @@ for prog in "${PROGS[@]}"; do
   run_prog "$prog" || true
 done
 
+# The hidden main form opens real archives and saves its recent-file list.
+# Isolate its settings, icon cache and extracted files from the user's home.
+prog=ui_archive_workflow
+echo "== $prog"
+if build_prog "$prog" "${FLAGS[@]}"; then
+  stage_libs
+  test_home="$(mktemp -d "$OUT/ui-home.XXXXXXXX")"
+  HOME="$test_home" TMPDIR="$test_home/" run_prog "$prog" || true
+fi
+
 summary

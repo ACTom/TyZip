@@ -75,7 +75,7 @@ end;
 
 { The wrapper every test works on: photos.tar.gz holding photos/a.txt and
   photos/sub/b.txt. Built through the same input collector the UI uses. }
-function BuildWrapper(out AArchive: string): Boolean;
+function BuildWrapper(out AArchive: string; const AName: string = 'photos.tar.gz'): Boolean;
 var
   S: TCreateSettings;
   Src: TStringList;
@@ -83,7 +83,7 @@ var
   Err: string;
 begin
   Result := False;
-  AArchive := Root + '/photos.tar.gz';
+  AArchive := Root + '/' + AName;
   WriteText(Root + '/src/photos/a.txt', 'alpha');
   WriteText(Root + '/src/photos/sub/b.txt', 'beta');
   Src := TStringList.Create;
@@ -122,14 +122,18 @@ begin
   Result := Result and (Length(Listing) > 0);
 end;
 
-function RunJob(J: TZJob): Boolean;
-var
-  R: Integer;
-  Err: string;
+function RunJobResult(J: TZJob; out Err: string): Integer;
 begin
   J.Start;
   J.WaitFor;
-  Result := J.TakeResult(R, Err) and (R = TZ7Z_OK);
+  if not J.TakeResult(Result, Err) then raise Exception.Create('missing job result');
+end;
+
+function RunJob(J: TZJob): Boolean;
+var
+  Err: string;
+begin
+  Result := RunJobResult(J, Err) = TZ7Z_OK;
   if not Result then WriteLn('job error: ', Err);
 end;
 
@@ -252,6 +256,126 @@ begin
   finally J.Free; end;
 end;
 
+{ A bad archive must not stop the batch. A wholly skipped one must not
+  contribute any indices to the next extraction into the same folder. }
+procedure TestMixedSmartBatch;
+const
+  BrokenZip = 'PK'#3#4'truncated';
+var
+  Paths: TStringList;
+  Batch: TBatchRun;
+  Dest, Skipped, Last, Err: string;
+  Entries: TExtractEntryArray;
+  Indices: TLongWordArray;
+  I, R: Integer;
+  J: TZJob;
+begin
+  Dest := Root + '/mixed-out';
+  WriteText(Dest + '/a.txt', 'old A');
+  WriteText(Dest + '/a (2).txt', 'earlier copy');
+  WriteText(Dest + '/sub/b.txt', 'old B');
+  WriteText(Dest + '/unrelated.txt', 'leave me');
+  WriteText(Root + '/broken.zip', BrokenZip);
+  Check(BuildWrapper(Skipped, 'skipped.tar.gz'), 'mixed: create skipped wrapper');
+  Check(BuildWrapper(Last, 'last.tar.gz'), 'mixed: create last wrapper');
+  Paths := TStringList.Create;
+  try
+    Paths.Add(Root + '/broken.zip');
+    Paths.Add(Dest + '/unrelated.txt');
+    Paths.Add(Skipped);
+    Paths.Add(Last);
+    Batch := TBatchRun.Create(Paths, Dest, ecAsk, bmSmart);
+  finally Paths.Free; end;
+  try
+    I := Batch.StartNext;
+    J := TZJob.Create(jkList);
+    try
+      J.Path := Batch[I].Path;
+      Check(RunJobResult(J, Err) = TZ7Z_E_NOT_ARCHIVE, 'mixed: damaged ZIP fails listing');
+      Batch.NoteListingFailed(I, Err);
+    finally J.Free; end;
+
+    I := Batch.StartNext;
+    Check((I = 2) and ListWrapper(Batch[I].Path, Entries, Indices),
+      'mixed: continue past damaged and non-archive inputs');
+    Check(not Batch.Resolve(I, Entries, Indices, ecSkip), 'mixed: both files already exist');
+    Check((Batch[I].KeptCount = 0) and (Length(Batch.CurrentIndices) = 0),
+      'mixed: a skipped archive issues no whole-archive request');
+
+    I := Batch.StartNext;
+    Check((I = 3) and ListWrapper(Batch[I].Path, Entries, Indices), 'mixed: list final archive');
+    Check(Batch.Resolve(I, Entries, Indices, ecRename), 'mixed: keep both on the next archive');
+    J := TzNewSmartExtractJob(Batch[I].Path, ExtractFileName(Last), '',
+      Batch[I].Dest, Batch[I].Root, Batch.CurrentIndices);
+    try
+      R := RunJobResult(J, Err);
+      Check(R = TZ7Z_OK, 'mixed: extract after failed and skipped jobs');
+      Batch.NoteExtracted(I, R, Err);
+    finally J.Free; end;
+
+    Check(Batch.AllFinished and (Batch.StartNext = -1), 'mixed: no archive gets run twice');
+    Check((Batch.DoneCount = 2) and (Batch.FailedCount = 1) and
+      (Batch.SkippedNonArchiveCount = 1), 'mixed: archive totals');
+    Check((Batch.RenamedEntryCount = 2) and (Batch.SkippedEntryCount = 2),
+      'mixed: count only colliding files across both wrappers');
+    EqStr(Trim(ReadText(Dest + '/a.txt')), 'alpha', 'mixed: new file');
+    EqStr(Trim(ReadText(Dest + '/sub/b.txt')), 'beta', 'mixed: new nested file');
+    EqStr(Trim(ReadText(Dest + '/a (2).txt')), 'earlier copy', 'mixed: existing backup');
+    EqStr(Trim(ReadText(Dest + '/a (3).txt')), 'old A', 'mixed: next free backup name');
+    EqStr(Trim(ReadText(Dest + '/sub/b (2).txt')), 'old B', 'mixed: nested backup');
+    EqStr(Trim(ReadText(Dest + '/unrelated.txt')), 'leave me', 'mixed: unrelated file');
+    EqStr(Trim(ReadText(Root + '/broken.zip')), BrokenZip, 'mixed: failed source intact');
+  finally Batch.Free; end;
+end;
+
+function HasStaging(const Dest: string): Boolean;
+var
+  Found: TSearchRec;
+begin
+  Result := FindFirst(Dest + '/.tyzip-smart-*', faAnyFile, Found) = 0;
+  FindClose(Found);
+end;
+
+procedure TestCancelThenRetrySmart;
+var
+  Archive, Dest, Err: string;
+  Entries: TExtractEntryArray;
+  Indices: TLongWordArray;
+  Plan: TSmartPlan;
+  J: TZJob;
+  R: Integer;
+  Deadline: QWord;
+begin
+  Check(BuildWrapper(Archive, 'retry.tar.gz'), 'cancel: create wrapper');
+  Check(ListWrapper(Archive, Entries, Indices), 'cancel: list wrapper');
+  Dest := Root + '/retry-out';
+  WriteText(Dest + '/a.txt', 'previous');
+  Plan := TzSmartPlan(Archive, Dest, Entries);
+  J := TzNewSmartExtractJob(Archive, ExtractFileName(Archive), '', Dest, Plan.Root, Indices);
+  try
+    J.Pause;
+    J.Start;
+    try
+      Deadline := GetTickCount64 + 5000;
+      while not HasStaging(Dest) and (GetTickCount64 < Deadline) do Sleep(5);
+      Check(HasStaging(Dest), 'cancel: the worker has started staging');
+    finally J.RequestCancel; end;
+    J.WaitFor;
+    Check(J.TakeResult(R, Err) and (R = TZ7Z_E_CANCEL), 'cancel: worker reports cancellation');
+  finally J.Free; end;
+  EqStr(Trim(ReadText(Dest + '/a.txt')), 'previous', 'cancel: no replacement before commit');
+  Check(FileExists(Archive) and not FileExists(Dest + '/sub/b.txt'), 'cancel: source intact and no new file');
+  Check(not HasStaging(Dest), 'cancel: staging removed');
+
+  J := TzNewSmartExtractJob(Archive, ExtractFileName(Archive), '', Dest, Plan.Root, Indices);
+  try
+    Check(RunJob(J), 'cancel: a fresh job can use the same archive and destination');
+  finally J.Free; end;
+  EqStr(Trim(ReadText(Dest + '/a.txt')), 'alpha', 'cancel: retry replaces the old file');
+  EqStr(Trim(ReadText(Dest + '/sub/b.txt')), 'beta', 'cancel: retry completes the tree');
+  Check(not HasStaging(Dest), 'cancel: retry also cleaned up');
+end;
+
 procedure TestWrapperExtractsInnerTree;
 var
   Archive, Staging, Final, Err: string;
@@ -324,7 +448,7 @@ end;
   never calls them directly. }
 procedure TestSmartJob;
 var
-  Archive, Final, Err, StagingPattern: string;
+  Archive, Final, Err: string;
   Entries: TExtractEntryArray;
   Indices: TLongWordArray;
   Plan: TSmartPlan;
@@ -332,7 +456,6 @@ var
   R: Integer;
   Done: Boolean;
   Deadline: QWord;
-  Found: TSearchRec;
 begin
   if not BuildWrapper(Archive) then Exit;
   if not ListWrapper(Archive, Entries, Indices) then Exit;
@@ -360,10 +483,7 @@ begin
   Check(FileExists(Final + '/a.txt'), 'job: flattened file exists');
   Check(FileExists(Final + '/sub/b.txt'), 'job: flattened nested file exists');
   Check(not DirectoryExists(Final + '/photos'), 'job: stripped root is gone');
-  StagingPattern := Final + '/.tyzip-smart-*';
-  Check(FindFirst(StagingPattern, faAnyFile, Found) <> 0,
-    'job: no staging directory left behind');
-  FindClose(Found);
+  Check(not HasStaging(Final), 'job: no staging directory left behind');
 end;
 
 begin
@@ -388,6 +508,8 @@ begin
   TestListedBatch(bmPlain);
   TestListedBatch(bmFolder);
   TestQuickBatch;
+  TestMixedSmartBatch;
+  TestCancelThenRetrySmart;
   TestCommitRules;
   TestSmartJob;
 

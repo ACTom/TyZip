@@ -10,7 +10,8 @@ program unit_model_encrypted;
   wrong/no password, with a positive control so a test that fails everything
   cannot pass by accident. }
 uses
-  SysUtils, Classes, tzip.api, tzip.engine;
+  cthreads, SysUtils, Classes, tzip.api, tzip.engine, tzip.jobs, tzip.commands,
+  tzip.jobcontrol;
 
 var
   Fails, Passes: Integer;
@@ -75,7 +76,8 @@ begin
   end;
 end;
 
-function MakeEncrypted(const APath, AFmt: string; AEncryptNames, AZipAES256: Boolean): Boolean;
+function MakeEncrypted(const APath, AFmt: string; AEncryptNames, AZipAES256: Boolean;
+  const APassword: string = 'right-password'): Boolean;
 var
   L: TStringList;
   Set1: TZInputSet;
@@ -94,7 +96,7 @@ begin
     S := Default(TCreateSettings);
     S.FormatName := AFmt;
     S.Level := 5;
-    S.Password := 'right-password';
+    S.Password := APassword;
     S.EncryptNames := AEncryptNames;
     S.ZipAES256 := AZipAES256;
     Set1 := TzCollectInputs(L, '');
@@ -173,6 +175,63 @@ begin
   PositiveControl(APath, Root + '/dest-head-right', '7z header');
 end;
 
+procedure TestRetryWithAnotherArchiveQueued;
+var
+  Jobs: TJobController;
+  First, Retry, Next: TZJob;
+  A, B, Err, Title, Detail: string;
+  Tag, R: Integer;
+
+  function Run(J: TZJob): Integer;
+  begin
+    J.Start;
+    J.WaitFor;
+    if not J.TakeResult(Result, Err) then raise Exception.Create('missing job result');
+  end;
+
+begin
+  A := Root + '/retry.7z';
+  B := Root + '/queued.zip';
+  if not MakeEncrypted(A, '7z', True, False) then Exit;
+  if not MakeEncrypted(B, 'zip', False, True, 'second-password') then Exit;
+  WriteText(Root + '/retry/payload.txt', 'already here');
+  ForceDirectories(Root + '/queued');
+  Jobs := TJobController.Create;
+  try
+    Jobs.BeginBatch;
+    Jobs.Enqueue(TzNewBatchExtractJob(B, Root + '/queued', 'second-password'),
+      2, 'extract', 'queued.zip');
+    First := TzNewBatchExtractJob(A, Root + '/retry', 'wrong-password');
+    try
+      EqInt(Run(First), TZ7Z_E_PASSWORD, 'retry: encrypted header rejects wrong password');
+      EqStr(ReadText(Root + '/retry/payload.txt'), 'already here',
+        'retry: failed open leaves the existing destination intact');
+      Retry := Jobs.CloneForRetry(First, 'right-password');
+    finally First.Free; end;
+    try
+      R := Run(Retry);
+      Jobs.NoteResult(Retry.DisplayName, R, Err);
+      EqInt(R, TZ7Z_OK, 'retry: correct password extracts the first archive');
+      EqStr(ReadText(Root + '/retry/payload.txt'), 'secret payload', 'retry: first output');
+      Check((Jobs.QueuedCount = 1) and not FileExists(Root + '/queued/payload.txt'),
+        'retry: the next job is still waiting');
+    finally Retry.Free; end;
+    Check(Jobs.TakeNext(Next, Tag, Title, Detail), 'retry: the queued job is available');
+    if Next = nil then Exit;
+    try
+      EqStr(Next.Password, 'second-password', 'retry: next archive keeps its own password');
+      R := Run(Next);
+      Jobs.NoteResult(Next.DisplayName, R, Err);
+      EqInt(R, TZ7Z_OK, 'retry: second archive extracts successfully');
+      EqStr(ReadText(Root + '/queued/payload.txt'), 'secret payload', 'retry: second output');
+    finally Next.Free; end;
+    Check((Jobs.SummaryCount = 2) and not Jobs.BatchHadFailures,
+      'retry: count each archive once, including the retried archive');
+    Jobs.EndBatch;
+    Check((Jobs.QueuedCount = 0) and (Jobs.SummaryText = ''), 'retry: clean next batch');
+  finally Jobs.Free; end;
+end;
+
 procedure NegativeCases(const APath, ALabel: string);
 var
   Dest, Err: string;
@@ -226,6 +285,7 @@ begin
   { 7z with an ENCRYPTED header: even opening needs the password. }
   if MakeEncrypted(Root + '/head.7z', '7z', True, False) then
     TestEncryptedHeader(Root + '/head.7z');
+  TestRetryWithAnotherArchiveQueued;
 
   ExecuteProcess('/bin/rm', ['-rf', Root]);
 

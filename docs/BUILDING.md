@@ -148,8 +148,10 @@ SKIP_APP_BUILD=1 tests/run_all.sh   # 已有应用构建时只跑套件
 
 `tests/run_all.sh` 默认先用 lazbuild（`--pcp` + `--lazarusdir`，Default 模式）构建应用，再依次跑两个套件。应用构建写共享的 `lib/`，所以用 `.tyzip-build.lock` 串行；套件各自用 `$TMPDIR` 下的私有输出目录，可以并行。
 
-- `tests/run_engine_tests.sh`：**自动发现** `tests/unit_*.pas` 与 `tests/api_*.pas`，排除 `api_test`（手工诊断工具，接受路径参数）和 `unit_preview`（归预览套件）。当前应为 `== engine: 52 passed, 0 failed`（数字随测试文件增加，以脚本输出为准）。编译只用 `src` + LazUtils，不建窗体。
-- `tests/run_preview_tests.sh`：显式 `PROGS` 列表——`preview_syntax_check`、`editor_integration`、`unit_preview`、`unit_services_paths`、`tree_selection_events`、`ui_focus_guard`，当前应为 `== preview: 6 passed, 0 failed`。它链接 LCL/SynEdit/TyControls，但不开窗口（无界面 `TSynEdit`、真实 `TTyTreeView`）。
+- `tests/run_engine_tests.sh` 自动发现 `tests/unit_*.pas` 与 `tests/api_*.pas`，排除手工诊断工具 `api_test` 和归入预览套件的 `unit_preview`、`unit_services_paths`。组合测试会用真实压缩包验证密码重试、批量解压、取消后重试和编辑期间改名。
+- `tests/run_preview_tests.sh` 显式列出需要 LCL、SynEdit 和 TyControls 的测试。`ui_archive_workflow` 在独立的 `HOME` 和 `TMPDIR` 下创建隐藏的主窗口，通过实际控件事件和作业计时器验证导航、排序、筛选、打开嵌套包和切换压缩包。
+
+套件末尾的 `passed` 和 `failed` 统计测试程序数。查看各程序的 `PASSED` 汇总或逐项 `ok` 输出可以了解执行的检查数。同一个操作场景通常包含多项检查。
 
 只有每个程序都构建成功且退出码为 0 才算通过；`run_all.sh` 两个套件都过后打印 `ALL GREEN`，否则打印 `FAILURES` 并以非 0 退出。工具链默认取 fpcupdeluxe，可用 `FPCUP=` 或分别用 `FPC=... LAZARUS_DIR=... LAZARUS_PCP=... BGRA_LIB=... TYCONTROLS_LIB=...` 覆盖；测试程序要求 `lib/libtz7z.dylib` 与 `lib/7z.so` 已存在（`testenv.sh` 会把它们复制到测试输出目录）。**测试必须保持无界面**：不弹窗、不依赖执行顺序、不依赖残留构建产物。
 
