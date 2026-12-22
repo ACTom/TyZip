@@ -512,6 +512,8 @@ begin
   Base := ExcludeTrailingPathDelimiter(ADest);
   if Base <> '' then Base := IncludeTrailingPathDelimiter(Base);
   Roots := TStringList.Create;
+  { The prefix stripped by TzSmartTargetPath is case-sensitive. }
+  Roots.CaseSensitive := True;
   RootIsDir := TStringList.Create;
   try
     for I := 0 to High(AEntries) do

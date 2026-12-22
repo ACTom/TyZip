@@ -297,10 +297,6 @@ begin
     Targets := TzSmartTargetEntries(Plan, AEntries);
     Collisions := ResolveExtractConflicts(FItems[AIndex].Dest, Targets,
       AConflict, Keep);
-    { Junk, directory entries and the stripped root itself are never handed to
-      the engine; an empty target marks them. }
-    for I := 0 to High(Keep) do
-      if Targets[I].Name = '' then Keep[I] := False;
   end
   else
     Collisions := ResolveExtractConflicts(FItems[AIndex].Dest, AEntries,
@@ -312,6 +308,8 @@ begin
   SetLength(FIndices, Length(AIndices));
   for I := 0 to High(AEntries) do
   begin
+    { Directories and metadata excluded by the layout are not collisions. }
+    if (FMode = bmSmart) and (Targets[I].Name = '') then Continue;
     if (I > High(Keep)) or Keep[I] then
     begin
       if I <= High(AIndices) then

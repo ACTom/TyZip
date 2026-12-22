@@ -403,6 +403,23 @@ begin
       EqInt(R.CurrentIndices[0], 0, 'smart: the real file index');
     finally R.Free; end;
 
+    { The ZIP namespace distinguishes these roots even on case-insensitive
+      volumes. Neither file nor the mixed-case path may be stripped. }
+    R := TBatchRun.Create(L, GetTempDir(False) + 'tyzip-roots-' +
+      IntToStr(GetProcessID), ecRename, bmSmart);
+    try
+      R.StartNext;
+      SetLength(Entries, 3);
+      Indices := TLongWordArray([0, 1, 2]);
+      Entries[0] := OneEntry('Photos/first.txt', False);
+      Entries[1] := OneEntry('photos/second.txt', False);
+      Entries[2] := OneEntry('Photos', True);
+      Check(R.Resolve(0, Entries, Indices, ecRename), 'mixed roots resolve');
+      Check(R[0].Layout = slChildFolder, 'case-distinct roots keep both folders');
+      EqInt(Length(R.CurrentIndices), 2, 'both files reach the extractor');
+      EqInt(R.RenamedEntryCount, 0, 'dropping a directory is not a rename');
+    finally R.Free; end;
+
     { Nothing writable: a done step, not a failure. }
     R := TBatchRun.Create(L, '/tmp/out', ecSkip, bmSmart);
     try
