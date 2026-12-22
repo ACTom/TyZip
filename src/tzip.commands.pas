@@ -57,6 +57,9 @@ function TzNewWriteBackJob(ACtx: TArchiveContext; const ASettings: TCreateSettin
 function TzNewExtractJob(const APath, ADisplayName, APassword, ADest: string;
   const AIndices: TLongWordArray): TZJob;
 
+{ Construct the successor while the open job still owns its context. }
+function TzNewExtractHereJob(AOpenJob: TZJob): TZJob;
+
 { Smart extraction: open the archive through its context (a compound archive
   extracts its inner tree, not a bare inner stream) and, when AStripRoot is not
   empty, stage the tree and commit it with that top-level segment stripped. }
@@ -188,6 +191,16 @@ begin
   { The indices came from TzOpenContext, including in a plain/folder batch.
     Re-open wrappers at the same level without reindexing ordinary archives. }
   Result.Unwrap := TzIsTarWrapper(APath) or TzIsPureCompressionName(APath);
+end;
+
+function TzNewExtractHereJob(AOpenJob: TZJob): TZJob;
+begin
+  Result := nil;
+  if (AOpenJob.Ctx = nil) or (Length(AOpenJob.Ctx.Entries) = 0) then Exit;
+  { The context's SourcePath may disappear along with the open job. }
+  Result := TzNewExtractJob(AOpenJob.Path, AOpenJob.DisplayName, AOpenJob.Password,
+    AOpenJob.Dest, TzAllIndices(AOpenJob.Ctx));
+  Result.NameCodepage := AOpenJob.Ctx.NameCodepage;
 end;
 
 function TzNewSmartExtractJob(const APath, ADisplayName, APassword, ADest,

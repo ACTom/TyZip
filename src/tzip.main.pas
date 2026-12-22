@@ -5983,11 +5983,7 @@ end;
 function TMainForm.HandleJobOpenExtractHere(AJob: TZJob; APurpose: TZJobPurpose;
   AResult: Integer; const AError: string): TJobHandlerOutcome;
 var
-  Ctx: TArchiveContext;
   Fresh: TZJob;
-  Indices: TLongWordArray;
-  SrcPath: string;
-  NameCp: LongWord;
 begin
   Result := joContinue;
   if AResult <> TZ7Z_OK then
@@ -5996,24 +5992,10 @@ begin
       ShowError(rsErrCannotOpenArchive + LineEnding + AError);
     Exit;
   end;
-  Ctx := AJob.Ctx;
-  AJob.Ctx := nil;          { claimed }
-  if Ctx = nil then Exit;
-  SrcPath := Ctx.SourcePath;
-  NameCp := Ctx.NameCodepage;
-  Indices := TzAllIndices(Ctx);
-  Ctx.Free;
-  if Length(Indices) = 0 then Exit;
-  { A different job starts here, so this one is done before the shared tail could
-    see it again. }
+  Fresh := TzNewExtractHereJob(AJob);
+  if Fresh = nil then Exit;
   AJob.Free;
-  Fresh := TZJob.Create(jkExtract);
-  Fresh.Path := SrcPath;
-  Fresh.Password := AJob.Password;
-  Fresh.Dest := AJob.Dest;
-  Fresh.Indices := Indices;
-  Fresh.NameCodepage := NameCp;
-  StartJob(Fresh, jpExtract, rsDlgExtracting, ExtractFileName(SrcPath), True, True);
+  StartJob(Fresh, jpExtract, rsDlgExtracting, Fresh.DisplayName, True, True);
   UpdateStatus;
   Result := joDone;
 end;

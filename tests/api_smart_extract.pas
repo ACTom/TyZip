@@ -152,6 +152,38 @@ begin
   end;
 end;
 
+procedure TestExtractHere;
+var
+  Archive, Dest: string;
+  OpenJob, ExtractJob: TZJob;
+begin
+  Check(BuildWrapper(Archive), 'here: create wrapper');
+  Dest := Root + '/here';
+  ForceDirectories(Dest);
+  OpenJob := TZJob.Create(jkOpen);
+  try
+    OpenJob.Path := Archive;
+    OpenJob.DisplayName := 'photos.tar.gz';
+    OpenJob.Dest := Dest;
+    OpenJob.Password := 'saved';
+    OpenJob.NameCodepage := 932;
+    Check(RunJob(OpenJob), 'here: open wrapper');
+    if OpenJob.Ctx = nil then Exit;
+    ExtractJob := TzNewExtractHereJob(OpenJob);
+  finally
+    OpenJob.Free;
+  end;
+  try
+    EqStr(ExtractJob.Dest, Dest, 'here: destination survives the open job');
+    EqStr(ExtractJob.Password, 'saved', 'here: password survives the open job');
+    Check(ExtractJob.NameCodepage = 932, 'here: encoding survives the open job');
+    Check(RunJob(ExtractJob), 'here: source survives the open job');
+    EqStr(Trim(ReadText(Dest + '/photos/sub/b.txt')), 'beta', 'here: nested content');
+  finally
+    ExtractJob.Free;
+  end;
+end;
+
 procedure TestListedBatch(Mode: TBatchMode);
 var
   Archive, Dest: string;
@@ -333,6 +365,7 @@ begin
 
   TestWrapperExtractsInnerTree;
   TestWrapperDestination;
+  TestExtractHere;
   TestListedBatch(bmPlain);
   TestListedBatch(bmFolder);
   TestQuickBatch;
