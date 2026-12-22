@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>TyZip</title>
+  <desc>蓝底的白色折角文件，中间两道横线，下方是一笔回环。</desc>
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2="0.25" y2="1">
+      <stop offset="0" stop-color="#219BFF"/>
+      <stop offset="1" stop-color="#125DE7"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#blue)"/>
+  <g fill="#FFF">
+    <g transform="translate(0 -1) scale(0.97)">
+      <path id="zipped-file" fill-rule="evenodd" transform="translate(2 2) rotate(27 145 99)"
+            d="M92 60 Q92 44 108 44 H162 V65 Q162 80 177 80 H198 V139 Q198 155 182 155 H108 Q92 155 92 139 Z
+                 M171 46 Q174 46 177 49 L193 65 Q196 68 196 71 H178 Q171 71 171 64 Z
+                 M117 82 H155 a7 7 0 0 1 0 14 H117 a7 7 0 0 1 0 -14 Z
+                 M135 108 H173 a7 7 0 0 1 0 14 H135 a7 7 0 0 1 0 -14 Z"/>
+    </g>
+    <path id="signature" d="M71 140 Q74 137 78 140 L90 148 Q94 151 90 155
+               C43 192 43 202 81 190
+               C106 182 119 180 132 171 Q142 165 140 176
+               C135 205 116 226 98 226 C78 226 89 203 126 193
+               C156 184 181 164 208 168 C227 171 227 185 206 199
+               C222 176 196 176 161 188 C123 201 89 220 101 220
+               C112 220 124 196 127 181 C105 192 79 204 59 210
+               C18 222 17 189 71 140 Z"/>
+  </g>
+</svg>
