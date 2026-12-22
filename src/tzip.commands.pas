@@ -60,6 +60,10 @@ function TzNewExtractJob(const APath, ADisplayName, APassword, ADest: string;
 { Construct the successor while the open job still owns its context. }
 function TzNewExtractHereJob(AOpenJob: TZJob): TZJob;
 
+{ The dialog's resolved destination and filtered set of indices. }
+function TzNewDialogExtractJob(ACtx: TArchiveContext; const AOptions: TExtractOptions;
+  const AStripRoot: string; const AIndices: TLongWordArray): TZJob;
+
 { Smart extraction: open the archive through its context (a compound archive
   extracts its inner tree, not a bare inner stream) and, when AStripRoot is not
   empty, stage the tree and commit it with that top-level segment stripped. }
@@ -201,6 +205,23 @@ begin
   Result := TzNewExtractJob(AOpenJob.Path, AOpenJob.DisplayName, AOpenJob.Password,
     AOpenJob.Dest, TzAllIndices(AOpenJob.Ctx));
   Result.NameCodepage := AOpenJob.Ctx.NameCodepage;
+end;
+
+function TzNewDialogExtractJob(ACtx: TArchiveContext; const AOptions: TExtractOptions;
+  const AStripRoot: string; const AIndices: TLongWordArray): TZJob;
+begin
+  { Empty after filtering means skip everything, not the engine's "all". }
+  if Length(AIndices) = 0 then Exit(nil);
+  if AOptions.SmartExtract then
+    Result := TzNewSmartExtractJob(ACtx.SourcePath, ACtx.DisplayName,
+      AOptions.Password, AOptions.Destination, AStripRoot, AIndices)
+  else
+    Result := TzNewExtractJob(ACtx.SourcePath, ACtx.DisplayName,
+      AOptions.Password, AOptions.Destination, AIndices);
+  Result.NameCodepage := ACtx.NameCodepage;
+  Result.OpenAfter := AOptions.OpenAfter;
+  if AOptions.DeleteArchiveAfter then
+    Result.DeleteArchivePath := ACtx.OriginalPath;
 end;
 
 function TzNewSmartExtractJob(const APath, ADisplayName, APassword, ADest,

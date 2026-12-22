@@ -74,7 +74,9 @@ type
     Password: string;
     Dest: string;
     Indices: TLongWordArray;
-    { Smart extraction: open through TzOpenContext so a compound archive
+    OpenAfter: Boolean;
+    DeleteArchivePath: string;
+    { Open through TzOpenContext so a compound archive
       extracts its inner tree instead of the bare inner stream. }
     Unwrap: Boolean;
     { Non-empty: extract into a staging folder, then commit the tree with this
@@ -331,7 +333,9 @@ type
     property Dest: string read GetDest write SetDest;
     property ArcPrefix: string read GetArcPrefix write SetArcPrefix;
     property Indices: TLongWordArray read GetIndices write SetIndices;
-    { Smart extraction switches: valid on jkExtract only. }
+    { Extraction choices belong to this request, including any password retry. }
+    property OpenAfter: Boolean read FExtract.OpenAfter write FExtract.OpenAfter;
+    property DeleteArchivePath: string read FExtract.DeleteArchivePath write FExtract.DeleteArchivePath;
     property Unwrap: Boolean read GetUnwrap write SetUnwrap;
     property StripRoot: string read GetStripRoot write SetStripRoot;
     property RemoveIndices: TLongWordArray read GetRemoveIndices write SetRemoveIndices;

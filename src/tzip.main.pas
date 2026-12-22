@@ -330,9 +330,6 @@ type
     { Path to re-select in the filesystem list once NavigateFs has rebuilt it
       (going up out of an archive lands on the archive that was open). }
     FSelectFsPath: string;
-    FExtractOpenAfter: Boolean;
-    { Carried from the extract dialog to the completion handler. }
-    FExtractDeleteAfter: Boolean;
     { The conflict-aware batch pipeline: one run object per batch, plus the
       choices the whole run shares. The run owns the per-archive stages and counts;
       the window only starts the next job it asks for. }
@@ -6076,17 +6073,8 @@ function TMainForm.HandleJobExtract(AJob: TZJob; APurpose: TZJobPurpose;
   AResult: Integer; const AError: string): TJobHandlerOutcome;
 var
   LeaveDir: string;
-  OpenAfter, DeleteAfter: Boolean;
 begin
   Result := joContinue;
-  { The two "after" choices belong to THIS job. Read them here and clear them
-    immediately: a failed or cancelled extraction used to leave them set, and the
-    next successful extraction then deleted the archive (or opened the
-    destination) because of a choice made for another operation. }
-  OpenAfter := FExtractOpenAfter;
-  DeleteAfter := FExtractDeleteAfter;
-  FExtractOpenAfter := False;
-  FExtractDeleteAfter := False;
   if AResult = TZ7Z_OK then
   begin
     if FCtx <> nil then FCtx.Password := AJob.Password;
@@ -6100,24 +6088,23 @@ begin
     FCompletionMsgSet := True;
     { Only after the extraction actually succeeded, and only when the user asked:
       a failed job must never cost them the archive. }
-    if DeleteAfter then
+    if AJob.DeleteArchivePath <> '' then
     begin
       { Leave the archive BEFORE deleting it: Close Archive does the same, and a
         listing that still points at a removed file would fail every later browse
         (and keep the breadcrumb on a path that is gone). }
-      if (FCtx <> nil) and (not FCtx.IsNested) and
-         SameText(FCtx.SourcePath, AJob.Path) then
+      if (FCtx <> nil) and (FCtx.OriginalPath = AJob.DeleteArchivePath) then
       begin
         LeaveDir := ExcludeTrailingPathDelimiter(FCtx.OpenedFromFs);
-        if LeaveDir = '' then LeaveDir := ExtractFileDir(AJob.Path);
+        if LeaveDir = '' then LeaveDir := ExtractFileDir(AJob.DeleteArchivePath);
         NavigateFs(LeaveDir);
       end;
       { The deletion is best effort, but the failure has to be reported: silently
         keeping the archive leaves the user believing it is gone. }
-      if not DeleteArchiveAfterExtract(AJob.Path) then
-        ShowError(Format(rsErrDeleteArchiveFmt, [ExtractFileName(AJob.Path)]));
+      if not DeleteArchiveAfterExtract(AJob.DeleteArchivePath) then
+        ShowError(Format(rsErrDeleteArchiveFmt, [ExtractFileName(AJob.DeleteArchivePath)]));
     end;
-    if OpenAfter then OpenDocument(AJob.Dest);
+    if AJob.OpenAfter then OpenDocument(AJob.Dest);
   end
   else if AResult = TZ7Z_E_CANCEL then
   begin
@@ -7328,10 +7315,7 @@ begin
   if Dest = '' then Exit;
 
   if O.Password = '' then O.Password := FCtx.Password;
-  FExtractOpenAfter := O.OpenAfter or FSettings.OpenAfterExtract;
-  { Remembered for the completion handler: a failed extraction must not delete
-    the archive. }
-  FExtractDeleteAfter := O.DeleteArchiveAfter;
+  O.OpenAfter := O.OpenAfter or FSettings.OpenAfterExtract;
 
   Entries := ExtractEntryList(Indices);
 
@@ -7373,21 +7357,14 @@ begin
       Inc(N);
     end;
   SetLength(Filtered, N);
-  if N = 0 then
+  O.Destination := Dest;
+  J := TzNewDialogExtractJob(FCtx, O, Plan.Root, Filtered);
+  if J = nil then
   begin
     { Every selected entry already exists and the user asked to keep those. }
     if Collisions > 0 then FStatus.SimpleText := rsStatusNothingToExtract;
     Exit;
   end;
-  Indices := Filtered;
-
-  if O.SmartExtract then
-    J := TzNewSmartExtractJob(FCtx.SourcePath, FCtx.DisplayName, O.Password,
-      Dest, Plan.Root, Indices)
-  else
-    J := TzNewExtractJob(FCtx.SourcePath, FCtx.DisplayName, O.Password, Dest,
-      Indices);
-  J.NameCodepage := FCtx.NameCodepage;
   StartJob(J, jpExtract, rsBusyExtracting, FCtx.DisplayName, True, True);
 end;
 

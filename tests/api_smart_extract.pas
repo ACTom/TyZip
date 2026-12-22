@@ -155,7 +155,8 @@ end;
 procedure TestExtractHere;
 var
   Archive, Dest: string;
-  OpenJob, ExtractJob: TZJob;
+  OpenJob, ExtractJob, DialogJob, Retry: TZJob;
+  Options: TExtractOptions;
 begin
   Check(BuildWrapper(Archive), 'here: create wrapper');
   Dest := Root + '/here';
@@ -169,12 +170,30 @@ begin
     OpenJob.NameCodepage := 932;
     Check(RunJob(OpenJob), 'here: open wrapper');
     if OpenJob.Ctx = nil then Exit;
+    Options := DefaultExtractOptions(Dest);
+    Options.DeleteArchiveAfter := True;
+    Options.OpenAfter := True;
+    DialogJob := TzNewDialogExtractJob(OpenJob.Ctx, Options, '',
+      TzAllIndices(OpenJob.Ctx));
+    Retry := DialogJob.Clone;
+    DialogJob.Free;
+    try
+      EqStr(Retry.DeleteArchivePath, Archive, 'retry targets the original wrapper');
+      Check(Retry.OpenAfter, 'retry keeps its own open-after choice');
+    finally Retry.Free; end;
+
+    { A completely skipped request must not arm the next shortcut. }
+    DialogJob := TzNewDialogExtractJob(OpenJob.Ctx, Options, '', nil);
+    Check(DialogJob = nil, 'all skipped: no job or completion actions');
+    DialogJob.Free;
     ExtractJob := TzNewExtractHereJob(OpenJob);
   finally
     OpenJob.Free;
   end;
   try
     EqStr(ExtractJob.Dest, Dest, 'here: destination survives the open job');
+    EqStr(ExtractJob.DeleteArchivePath, '', 'here: no stale archive deletion');
+    Check(not ExtractJob.OpenAfter, 'here: no stale open-after choice');
     EqStr(ExtractJob.Password, 'saved', 'here: password survives the open job');
     Check(ExtractJob.NameCodepage = 932, 'here: encoding survives the open job');
     Check(RunJob(ExtractJob), 'here: source survives the open job');
