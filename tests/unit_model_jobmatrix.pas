@@ -11,7 +11,7 @@ program unit_model_jobmatrix;
     - cancel: a cancel request that the engine either honours (TZ7Z_E_CANCEL)
       or cannot see at all (open/list), which must stay a success. }
 uses
-  cthreads, SysUtils, Classes, tzip.api, tzip.engine, tzip.jobs;
+  cthreads, SysUtils, Classes, tzip.api, tzip.engine, tzip.jobs, tzip.commands;
 
 var
   Fails, Passes: Integer;
@@ -73,7 +73,7 @@ begin
 end;
 
 { A pristine archive with the two source files at known indices 0 and 1. }
-function MakeZip(const APath: string): Boolean;
+function MakeZip(const APath: string; const ASecond: string = 'b.txt'): Boolean;
 var
   Disk, Arc: TStringList;
   Set1: TZInputSet;
@@ -88,7 +88,7 @@ begin
     Disk.Add(Root + '/src/a.txt');
     Arc.Add('a.txt');
     Disk.Add(Root + '/src/b.txt');
-    Arc.Add('b.txt');
+    Arc.Add(ASecond);
     Set1 := TzCollectInputsMapped(Disk, Arc);
     try
       R := TzCreateArchive(APath, ZipSettings, Set1.Recs, Err);
@@ -506,6 +506,75 @@ end;
 
 { --- jkRename ------------------------------------------------------------ }
 
+procedure TestWriteBack;
+var
+  J, Retry: TZJob;
+  Ctx: TArchiveContext;
+  Err, Path, Edited, Dest: string;
+  Text: TStringList;
+begin
+  Path := Root + '/writeback.zip';
+  Edited := Root + '/editor/001_a.txt';
+  Dest := Root + '/writeback-out';
+  Check(MakeZip(Path, 'notes/a.txt'), 'write-back fixture');
+  WriteText(Edited, 'edited by user');
+  EqInt(TzOpenContext(Path, 'writeback.zip', '', nil, False, Root, Ctx, Err),
+    TZ7Z_OK, 'write-back: open the archive');
+  if Ctx = nil then Exit;
+  try
+    J := TzNewWriteBackJob(Ctx, ZipSettings, 'notes/a.txt', Edited);
+    Check(J <> nil, 'write-back: find the entry by its full path');
+    if J = nil then Exit;
+    Retry := J.Clone;
+    J.Free;
+  finally Ctx.Free; end;
+  try
+    EqInt(RunJob(Retry, Err), TZ7Z_OK, 'write-back succeeds after retry');
+    Check(FileExists(Edited), 'write-back does not delete the editor copy');
+  finally
+    Retry.Free;
+  end;
+  ForceDirectories(Dest);
+  J := TzNewExtractJob(Path, 'writeback.zip', '', Dest, nil);
+  try
+    EqInt(RunJob(J, Err), TZ7Z_OK, 'reopen the modified archive');
+  finally
+    J.Free;
+  end;
+  Text := TStringList.Create;
+  try
+    Text.LoadFromFile(Dest + '/notes/a.txt');
+    Check(Trim(Text.Text) = 'edited by user', 'write-back stores the edited bytes');
+    Text.LoadFromFile(Dest + '/a.txt');
+    Check(Trim(Text.Text) = 'alpha', 'same basename at archive root is untouched');
+  finally
+    Text.Free;
+  end;
+end;
+
+procedure TestWriteBackMissingCopy;
+var
+  J: TZJob;
+  Ctx: TArchiveContext;
+  Err, Path, Edited: string;
+begin
+  Path := Root + '/missing-copy.zip';
+  Edited := Root + '/editor/removed.txt';
+  Check(MakeZip(Path, 'notes/a.txt'), 'missing copy: create archive');
+  WriteText(Edited, 'edited');
+  EqInt(TzOpenContext(Path, 'missing-copy.zip', '', nil, False, Root, Ctx, Err),
+    TZ7Z_OK, 'missing copy: open archive');
+  if Ctx = nil then Exit;
+  try
+    J := TzNewWriteBackJob(Ctx, ZipSettings, 'notes/a.txt', Edited);
+  finally Ctx.Free; end;
+  try
+    Check(DeleteFile(Edited), 'missing copy: editor removes its file before the worker starts');
+    EqInt(RunJob(J, Err), TZ7Z_E_IO, 'missing copy: write-back fails');
+    Check(Pos('notes/a.txt', EntryNames(Path)) > 0, 'missing copy: original survives');
+  finally J.Free; end;
+end;
+
 procedure TestRename;
 var
   J: TZJob;
@@ -645,6 +714,8 @@ begin
   TestCreate;
   TestModify;
   TestRename;
+  TestWriteBack;
+  TestWriteBackMissingCopy;
   TestConvert;
 
   ExecuteProcess('/bin/rm', ['-rf', Root]);

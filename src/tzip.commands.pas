@@ -49,6 +49,10 @@ function TzNewRenameJob(const APath, ADisplayName, APassword: string;
   const ASettings: TCreateSettings; AEntryIndex: Integer;
   const AEntryName, ATarget: string): TZJob;
 
+{ Replace the file at its full archive path with the editor's copy. }
+function TzNewWriteBackJob(ACtx: TArchiveContext; const ASettings: TCreateSettings;
+  const AEntryPath, ATempPath: string): TZJob;
+
 { Extract AIndices (empty means "the whole archive" to the engine). }
 function TzNewExtractJob(const APath, ADisplayName, APassword, ADest: string;
   const AIndices: TLongWordArray): TZJob;
@@ -152,6 +156,24 @@ begin
   Result.RenameIndex := AEntryIndex;
   Result.RenameFrom := AEntryName;
   Result.RenameTo := ATarget;
+end;
+
+function TzNewWriteBackJob(ACtx: TArchiveContext; const ASettings: TCreateSettings;
+  const AEntryPath, ATempPath: string): TZJob;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if ATempPath = '' then Exit;
+  for I := 0 to High(ACtx.Entries) do
+    if (ACtx.Entries[I].Name = AEntryPath) and not ACtx.Entries[I].IsDir then
+    begin
+      Result := TzNewRenameJob(ACtx.SourcePath, ACtx.DisplayName, ACtx.Password,
+        ASettings, ACtx.Entries[I].Index, AEntryPath, AEntryPath);
+      Result.ReplacementFile := ATempPath;
+      Result.NameCodepage := ACtx.NameCodepage;
+      Exit;
+    end;
 end;
 
 function TzNewExtractJob(const APath, ADisplayName, APassword, ADest: string;

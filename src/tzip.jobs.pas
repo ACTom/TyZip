@@ -130,6 +130,7 @@ type
     RenameIndex: Integer;
     RenameFrom: string;
     RenameTo: string;
+    ReplacementFile: string;
     NewComment: string;
     SetComment: Boolean;
     Settings: TCreateSettings;
@@ -338,6 +339,7 @@ type
     property RenameIndex: Integer read GetRenameIndex write SetRenameIndex;
     property RenameFrom: string read GetRenameFrom write SetRenameFrom;
     property RenameTo: string read GetRenameTo write SetRenameTo;
+    property ReplacementFile: string read FRename.ReplacementFile write FRename.ReplacementFile;
     property Settings: TCreateSettings read GetSettings write SetSettings;
     property Options: TSearchOptions read GetOptions write SetOptions;
     { ZIP name code page used for every archive this job opens. }
@@ -626,12 +628,12 @@ var
 begin
   A := nil;
   AError := '';
-  Tmp := '';
-  { 7-Zip has no rename: extract the entry to a temporary file, add it back under
-    the new path, then remove the old entry. One rewrite, two engine calls, so a
-    failure midway leaves the archive as it was. }
-  Tmp := GetTempDir(False) + 'tyzip-rename-' + IntToStr(GetProcessID) + '-' +
-    IntToStr(GetTickCount64);
+  { Only a rename extracts the original. The editor owns the copy supplied
+    for write-back and may still have it open after this job finishes. }
+  Tmp := AJob.FRename.ReplacementFile;
+  if Tmp = '' then
+    Tmp := GetTempDir(False) + 'tyzip-rename-' + IntToStr(GetProcessID) + '-' +
+      IntToStr(GetTickCount64);
   try
     Result := TzOpenArchive(AJob.FRename.Path, AJob.FRename.Password, A, AError,
       nil, AJob.NameCodepage);
@@ -647,8 +649,15 @@ begin
       end
       else
       begin
-        Result := TzExtractOne(A, LongWord(AJob.FRename.RenameIndex), Tmp,
-          AJob.FRename.Password, AError, AJob.FSink);
+        if AJob.FRename.ReplacementFile = '' then
+          Result := TzExtractOne(A, LongWord(AJob.FRename.RenameIndex), Tmp,
+            AJob.FRename.Password, AError, AJob.FSink)
+        else if TzNormalizeArcPath(A.EntryName(AJob.FRename.RenameIndex)) <>
+                AJob.FRename.RenameFrom then
+        begin
+          AError := Format(rsErrFileNotFoundFmt, [AJob.FRename.RenameFrom]);
+          Exit(TZ7Z_E_ARG);
+        end;
         if Result = TZ7Z_OK then
         begin
           TmpList := TStringList.Create;
@@ -658,6 +667,12 @@ begin
             ArcList.Add(AJob.FRename.RenameTo);
             Set2 := TzCollectInputsMapped(TmpList, ArcList);
             try
+              { A missing input must never turn replacement into deletion. }
+              if (Length(Set2.Recs) <> 1) or Set2.Flags[0] then
+              begin
+                AError := Format(rsErrFileNotFoundFmt, [Tmp]);
+                Exit(TZ7Z_E_IO);
+              end;
               Rem := TLongWordArray([LongWord(AJob.FRename.RenameIndex)]);
               Result := TzModify(AJob.FRename.Path, AJob.FRename.Password,
                 AJob.FRename.Settings, Rem, Set2.Recs, AError, AJob.FSink,
@@ -674,7 +689,7 @@ begin
     end;
   finally
     A.Free;
-    if (Tmp <> '') and FileExists(Tmp) then DeleteFile(Tmp);
+    if (AJob.FRename.ReplacementFile = '') and FileExists(Tmp) then DeleteFile(Tmp);
   end;
 end;
 

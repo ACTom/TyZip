@@ -364,7 +364,7 @@ type
     FRecentArchives: TStringList;
     FRecentTitle: TTyLabel;
     FRecentList: TTyListBox;
-    FExtractOneName: string;
+    FExtractOnePath: string;
     { The entry the extract-one worker is pulling out: whether it is encrypted,
       and whether a wrong password already used the one automatic retry (#34). }
     FExtractOneEncrypted: Boolean;
@@ -4649,7 +4649,7 @@ begin
 
   { Both branches shell out to 7-Zip for the entry, so the extraction runs on a
     worker: only the result differs (open the file, or open the archive). }
-  FExtractOneName := It.Name;
+  FExtractOnePath := It.FullPath;
   { Only an encrypted entry can fail with "wrong password" while 7-Zip reports
     a data error; a data error on a plaintext entry is corruption and must keep
     its honest message. The retry flag belongs to this one attempt. }
@@ -6309,15 +6309,15 @@ begin
   end;
   if APurpose = jpExtractOneOpen then
   begin
-    OpenPathExternally(AJob.OutFile);
     { Watching for a change is cheap and only matters for a file that was
       actually handed to another application. Nested archives are opened inside
       TyZip and never need writing back. }
-    FEditSession := StartEditSession(AJob.Path, FExtractOneName, AJob.OutFile,
+    FEditSession := StartEditSession(AJob.Path, FExtractOnePath, AJob.OutFile,
       Now);
+    OpenPathExternally(AJob.OutFile);
   end
   else
-    StartOpenArchive(AJob.OutFile, FExtractOneName, FCtx, True, '',
+    StartOpenArchive(AJob.OutFile, AJob.DisplayName, FCtx, True, '',
       True, jpOpenBrowse, '');
 end;
 
@@ -7490,7 +7490,7 @@ begin
   if FCtx = nil then Exit;
   if FJob <> nil then Exit;
   { Not the same archive any more: the entry's path means nothing in this one. }
-  if not SameText(FCtx.SourcePath, FEditSession.ArchivePath) then Exit;
+  if FCtx.SourcePath <> FEditSession.ArchivePath then Exit;
   if not FileWasEdited(FEditSession, Reason) then Exit;
 
   if TyMessageDlg(Format(rsConfirmWriteBackFmt, [FEditSession.EntryPath]),
@@ -7501,32 +7501,15 @@ begin
   FEditSession := Default(TEditSession);
 end;
 
-{ Put the edited file back into the archive.
-
-  This is the same extract-and-re-add shape as renaming: 7-Zip cannot replace an
-  entry in place, so the archive is rewritten with the old entry removed and the
-  edited file added under the same path. }
 procedure TMainForm.WriteEditedEntryBack(const AEntryPath, ATempPath: string);
 var
-  I, Idx: Integer;
-  S: TCreateSettings;
   J: TZJob;
 begin
   if not CheckArchiveWritable then Exit;
-  Idx := -1;
-  for I := 0 to High(FCtx.Entries) do
-    if SameText(FCtx.Entries[I].Name, AEntryPath) then
-    begin
-      Idx := FCtx.Entries[I].Index;
-      Break;
-    end;
-  if Idx < 0 then Exit;
+  J := TzNewWriteBackJob(FCtx, ArchiveUpdateSettings, AEntryPath, ATempPath);
+  if J = nil then Exit;
   StopPreview;
   FModifyMessage := Format(rsStatusWrittenBackFmt, [AEntryPath]);
-  J := TzNewRenameJob(FCtx.SourcePath, FCtx.DisplayName, FCtx.Password,
-    ArchiveUpdateSettings,
-    Idx, AEntryPath, AEntryPath);
-  J.NameCodepage := FCtx.NameCodepage;
   StartJob(J, jpModify, rsBusyUpdating, FCtx.DisplayName, True, True);
 end;
 
