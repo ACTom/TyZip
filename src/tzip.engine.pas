@@ -39,6 +39,7 @@ type
     FPassword: string;
     FIsNested: Boolean;
     FSourcePath: string;
+    FOriginalPath: string;
     FOpenedFromFs: string;
     FTemporarySource: Boolean;
     FCancelled: Boolean;
@@ -64,6 +65,8 @@ type
     property Password: string read FPassword write FPassword;
     property IsNested: Boolean read FIsNested;
     property SourcePath: string read FSourcePath;   { actual file on disk }
+    { The user-selected file before unwrapping; empty for a nested entry. }
+    property OriginalPath: string read FOriginalPath;
     property OpenedFromFs: string read FOpenedFromFs;
     { True when SourcePath is a temporary file created by TyZip (wrapper
       unwrapping or a nested archive extracted for viewing). }
@@ -1392,6 +1395,8 @@ begin
     raise;
   end;
   finally
+    if (AContext <> nil) and not AIsNested and (AParent = nil) then
+      AContext.FOriginalPath := APath;
     CleanTemps;
     Temps.Free;
     A.Free;

@@ -194,6 +194,7 @@ begin
   try
     Check(not Ctx.TemporarySource, 'plain: the source is not temporary');
     EqStr(Ctx.SourcePath, Path, 'plain: the source is the file on disk');
+    EqStr(Ctx.OriginalPath, Path, 'plain: the user opened the source itself');
     Check(not Ctx.IsNested, 'plain: not marked nested');
     EqStr(Ctx.DisplayName, 'plain.zip', 'plain: display name kept');
     EqInt(Length(Ctx.Entries), 1, 'plain: one entry');
@@ -224,6 +225,7 @@ begin
   if Ctx = nil then Exit;
   try
     Check(Ctx.TemporarySource, 'tar.gz: the source is a temporary file');
+    EqStr(Ctx.OriginalPath, Path, 'tar.gz: keep the path of the original wrapper');
     Check(not SameText(Ctx.SourcePath, Path),
       'tar.gz: the source is not the compound file itself');
     Check(FileExists(Ctx.SourcePath), 'tar.gz: the temporary source exists');
@@ -288,6 +290,7 @@ begin
     begin
       Check(Inner.IsNested, 'nested: the context knows it is nested');
       Check(Inner.Parent = Outer, 'nested: the parent context is recorded');
+      EqStr(Inner.OriginalPath, '', 'nested: neither the parent nor the temp copy is a deletion target');
       EqStr(Inner.DisplayName, 'inner.tar.gz', 'nested: display name kept');
       { The nested file is itself a .tar.gz wrapper, so it owns a temp copy. }
       Check(Inner.TemporarySource, 'nested: the .tar.gz source is temporary');

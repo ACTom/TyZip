@@ -668,7 +668,7 @@ type
     procedure DoExtract(AExtractAll: Boolean);
     { The entries AIndices names, as tzip.extract's conflict policy wants them. }
     function ExtractEntryList(const AIndices: TLongWordArray): TExtractEntryArray;
-    function  ExtractFallbackDir(const AArchivePath: string = ''): string;
+    function  ExtractFallbackDir(const AArchivePath: string): string;
     procedure DoTest;
     procedure DoAddFiles;
     procedure DoAddFolder;
@@ -7297,21 +7297,10 @@ end;
 { Where the Extract dialog starts: beside the archive itself. The configured
   default folder is only the fallback for an archive with no filesystem
   location (a nested archive opened from inside another archive) (ticket 38). }
-function TMainForm.ExtractFallbackDir(const AArchivePath: string = ''): string;
-var
-  ArchiveDir: string;
+function TMainForm.ExtractFallbackDir(const AArchivePath: string): string;
 begin
-  { FCtx is nil when the extract flow starts from the FILE LIST (right-click an
-    archive, Finder service); AArchivePath is the archive the caller selected,
-    whose folder is what "beside the archive" means. }
-  if AArchivePath <> '' then
-    ArchiveDir := ExtractFileDir(ExcludeTrailingPathDelimiter(AArchivePath))
-  else if FCtx <> nil then
-    ArchiveDir := FCtx.OpenedFromFs
-  else
-    ArchiveDir := '';
-  Result := ResolveDialogExtractDir(ArchiveDir, FSettings.DefaultExtractDir,
-    GetUserDir);
+  Result := ResolveDialogExtractDir(ExtractFileDir(AArchivePath),
+    FSettings.DefaultExtractDir, GetUserDir);
 end;
 
 { The entries AIndices names, in the order the indices give them. }
@@ -7363,19 +7352,19 @@ begin
   if Length(Indices) = 0 then Exit;
   Cnt := Length(Indices);
 
-  if not ShowExtractDialog(Self, Cnt, ExtractFallbackDir(FCtx.SourcePath),
+  if not ShowExtractDialog(Self, Cnt, ExtractFallbackDir(FCtx.OriginalPath),
     FCtx.HasEncrypted, Partial, O) then Exit;
 
   { A shortcut that named no folder means "next to the archive". }
   Dest := O.Destination;
-  if Dest = '' then Dest := ExtractFallbackDir(FCtx.SourcePath);
+  if Dest = '' then Dest := ExtractFallbackDir(FCtx.OriginalPath);
   if Dest = '' then Exit;
 
   { The smart folder is resolved here, not in the dialog: only this side knows
     where the archive actually lives. Smart extraction resolves its own layout
     inside this same destination. }
   O.Destination := Dest;
-  Dest := ResolveExtractDir(FCtx.SourcePath, O);
+  Dest := ResolveExtractDir(FCtx.DisplayName, O);
   if Dest = '' then Exit;
 
   if O.Password = '' then O.Password := FCtx.Password;

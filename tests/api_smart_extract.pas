@@ -122,6 +122,25 @@ begin
   Result := Result and (Length(Listing) > 0);
 end;
 
+procedure TestWrapperDestination;
+var
+  Archive, Err, Dest: string;
+  Ctx: TArchiveContext;
+begin
+  Check(BuildWrapper(Archive), 'destination: create wrapper');
+  Check(TzOpenContext(Archive, 'photos.tar.gz', '', nil, False, Root, Ctx, Err)
+    = TZ7Z_OK, 'destination: open wrapper');
+  if Ctx = nil then Exit;
+  try
+    Check(Ctx.TemporarySource, 'destination: the TAR is temporary');
+    Dest := ResolveDialogExtractDir(ExtractFileDir(Ctx.OriginalPath),
+      Root + '/configured', Root + '/home');
+    EqStr(Dest, Root, 'destination: extract beside the original, outside the session');
+  finally
+    Ctx.Free;
+  end;
+end;
+
 procedure TestWrapperExtractsInnerTree;
 var
   Archive, Staging, Final, Err: string;
@@ -253,6 +272,7 @@ begin
   ForceDirectories(Root);
 
   TestWrapperExtractsInnerTree;
+  TestWrapperDestination;
   TestCommitRules;
   TestSmartJob;
 
