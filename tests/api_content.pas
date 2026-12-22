@@ -305,6 +305,27 @@ begin
     Src.Free;
   end;
 
+  { A selected folder may itself be a link. Never delete its target's files. }
+  Shell('mkdir -p "' + Root + '/target/sub"');
+  Shell('printf keep > "' + Root + '/target/sub/keep.txt"');
+  Shell('ln -s "' + Root + '/target" "' + Root + '/alias"');
+  Set1 := Collect([Root + '/alias']);
+  try
+    Check(Set1.Disk.Count > 1, 'delete sources: link fixture has descendants');
+    TzDeleteSources(Set1.Disk);
+    Check(FileExists(Root + '/target/sub/keep.txt'), 'delete sources: leave link target intact');
+  finally TzInputSetFree(Set1); end;
+
+  { New parts can replace old files that were in the original input set. }
+  Src := TStringList.Create;
+  try
+    Src.Add(Root + '/out.7z.001');
+    Src.Add(Root + '/out.7z.1000');
+    Shell('touch "' + Src[0] + '" "' + Src[1] + '"');
+    TzDeleteSources(Src, nil, Root + '/out.7z', True);
+    Check(FileExists(Src[0]) and FileExists(Src[1]), 'delete sources: all output volumes survive');
+  finally Src.Free; end;
+
   { Missing paths are not failures: the user may have removed them already. }
   Src := TStringList.Create;
   try

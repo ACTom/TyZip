@@ -219,10 +219,11 @@ function TzAllIndices(AContext: TArchiveContext): TLongWordArray;
 { Delete the inputs a create job consumed, after the archive is known good.
   Files go first; directories are then removed deepest-first, and only when they
   are empty -- a folder that picked up a new file meanwhile must survive.
-  ARoots are the paths the user selected (folders stay as folders even when
-  everything inside was deleted). Returns the number of paths that could not be
+  ASources is the collected input list. A replaced output must survive even
+  when it was inside a selected folder. Returns the number of paths that could not be
   removed; AErrors collects one line per failure when it is not nil. }
-function TzDeleteSources(ASources: TStrings; AErrors: TStrings = nil): Integer;
+function TzDeleteSources(ASources: TStrings; AErrors: TStrings = nil;
+  const AOutput: string = ''; ASplit: Boolean = False): Integer;
 
 { True when APath is one part of a split archive: a numeric volume name
   ("x.7z.001", "x.7z.002", "x.z01"), or an archive that has such volumes beside
@@ -263,6 +264,9 @@ function TzCreateArchive(const AArchivePath: string; const ASettings: TCreateSet
   AProgress: TZ7ZProgressSink = nil): Integer;
 
 implementation
+
+uses
+  LazFileUtils;
 
 { Add every child of ADir to AList, so a tree can be collected without its own
   name becoming part of the archive paths. }
@@ -1639,15 +1643,15 @@ begin
     Result := 'entry.bin';
 end;
 
-{ ".001" / ".002" / ... -- the numeric volume suffix 7-Zip uses. }
+{ The writer pads part numbers to at least three digits. }
 function IsNumericVolumeSuffix(const AExt: string): Boolean;
 var
   I: Integer;
 begin
-  Result := Length(AExt) = 4;
+  Result := Length(AExt) >= 4;
   if not Result then Exit;
   if AExt[1] <> '.' then Exit(False);
-  for I := 2 to 4 do
+  for I := 2 to Length(AExt) do
     if not (AExt[I] in ['0'..'9']) then Exit(False);
 end;
 
@@ -1662,8 +1666,7 @@ begin
   { A volume passed directly: "archive.7z.001" (any numeric part), or the ".z01"
     style a split ZIP uses for everything but its last volume. A lone .001 still
     counts: writing to it cannot recreate the rest of the set. }
-  if Ext = '.001' then Exit(True);
-  if IsNumericVolumeSuffix(Ext) then Exit(True);
+  if (Length(Ext) = 4) and IsNumericVolumeSuffix(Ext) then Exit(True);
   if (Length(Ext) = 4) and (Ext[1] = '.') and (Ext[2] = 'z') and
      (Ext[3] in ['0'..'9']) and (Ext[4] in ['0'..'9']) then Exit(True);
 
@@ -1687,27 +1690,50 @@ begin
     AErrors.Add(APath);
 end;
 
-function TzDeleteSources(ASources: TStrings; AErrors: TStrings): Integer;
+function TzDeleteSources(ASources: TStrings; AErrors: TStrings;
+  const AOutput: string; ASplit: Boolean): Integer;
 var
   Dirs, Files: TStringList;
   I: Integer;
+  Output, P, LinkedDir: string;
 begin
   Result := 0;
   if ASources = nil then Exit;
+  if AOutput <> '' then Output := ExpandFileName(AOutput) else Output := '';
+  LinkedDir := '';
   Files := TStringList.Create;
   Dirs := TStringList.Create;
   try
+    Files.Sorted := True;
+    Dirs.Sorted := True;
     { Split first: deleting a file can make its parent empty, so the directory
       pass has to run after every file is gone. }
     for I := 0 to ASources.Count - 1 do
     begin
       if ASources[I] = '' then Continue;
+      { TzCollectInputs lists every directory immediately before its subtree.
+        A selected root may be a symlink. Never remove files through it. }
+      if (LinkedDir <> '') and
+         (Copy(ASources[I], 1, Length(LinkedDir)) = LinkedDir) then Continue;
       if DirectoryExists(ASources[I]) then
       begin
+        if FileIsSymlink(ASources[I]) then
+        begin
+          LinkedDir := IncludeTrailingPathDelimiter(ASources[I]);
+          if AErrors <> nil then AErrors.Add(ASources[I]);
+          Inc(Result);
+          Continue;
+        end;
         if Dirs.IndexOf(ASources[I]) < 0 then Dirs.Add(ASources[I]);
       end
       else if FileExists(ASources[I]) then
       begin
+        if Output <> '' then
+        begin
+          P := ExpandFileName(ASources[I]);
+          if SameText(P, Output) or (ASplit and IsNumericVolumeSuffix(ExtractFileExt(P))
+            and SameText(ChangeFileExt(P, ''), Output)) then Continue;
+        end;
         if Files.IndexOf(ASources[I]) < 0 then Files.Add(ASources[I]);
       end;
       { Already gone: not a failure, and nothing to count. }
@@ -1717,7 +1743,6 @@ begin
       if not TryRemove(Files[I], AErrors) then Inc(Result);
 
     { Deepest first, so a nested tree unwinds completely in one pass. }
-    Dirs.Sort;
     for I := Dirs.Count - 1 downto 0 do
     begin
       if not DirectoryExists(Dirs[I]) then Continue;
@@ -1725,8 +1750,7 @@ begin
         want: a folder that gained a file since the archive was made stays. }
       if not TryRemove(Dirs[I], AErrors) then
       begin
-        { A directory that merely still has content is not an error worth
-          reporting; count it only when it could not be removed at all. }
+        { Another process may have already removed this directory. }
         if not DirectoryExists(Dirs[I]) then Continue;
         Inc(Result);
       end;

@@ -661,7 +661,6 @@ type
     function OpenWithPromptForApp(const APath: string): TZChooseAppResult;
     procedure OpenWithAppClick(Sender: TObject);
     procedure OpenWithOtherClick(Sender: TObject);
-    procedure DeleteCreatedSources(AJob: TZJob);
     procedure DoCreateArchive(const ASources: TStringList; const APath: string;
       const ASettings: TCreateSettings);
     function CheckArchiveWritable: Boolean;
@@ -6188,11 +6187,11 @@ begin
   begin
     FSettings.LastArchiveFormat := AJob.Settings.FormatName;
     SaveSettings;
-    if AJob.Settings.DeleteSources then
-      DeleteCreatedSources(AJob);
     if FMode = nkFiles then FFsList.UpdateView;
-    FStatus.SimpleText := Format(rsStatusCreatedFmt,
-      [ExtractFileName(AJob.Path)]);
+    if AJob.DeleteFailures > 0 then
+      ShowError(Format(rsStatusDeleteSomeFailedFmt, [AJob.DeleteFailures]))
+    else
+      FStatus.SimpleText := Format(rsStatusCreatedFmt, [ExtractFileName(AJob.Path)]);
     FCompletionMsgSet := True;
     { Creating always offers the new archive: this was a field that was only ever
       set to True, so the condition was always true (and a batch created one
@@ -7160,27 +7159,6 @@ begin
     Path, S, Seed, False) then Exit;
   if not ConfirmReplaceTarget(Path) then Exit;
   DoCreateArchive(APaths, Path, S);
-end;
-
-{ Remove the files a create job was given, once the archive is known good.
-  Directories are removed deepest-first and only when they end up empty, so a
-  folder that picked up a new file meanwhile survives. }
-procedure TMainForm.DeleteCreatedSources(AJob: TZJob);
-var
-  Failed: Integer;
-  Errs: TStringList;
-begin
-  if (AJob = nil) or (AJob.Sources = nil) then Exit;
-  { The work lives in tzip.engine so it can be tested without a window: it also
-    removes folders the archive emptied. }
-  Errs := TStringList.Create;
-  try
-    Failed := TzDeleteSources(AJob.Sources, Errs);
-    if Failed > 0 then
-      FStatus.SimpleText := Format(rsStatusDeleteSomeFailedFmt, [Failed]);
-  finally
-    Errs.Free;
-  end;
 end;
 
 procedure TMainForm.DoCreateArchive(const ASources: TStringList; const APath: string;

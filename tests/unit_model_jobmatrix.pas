@@ -379,10 +379,64 @@ end;
 
 { --- jkCreate ------------------------------------------------------------ }
 
+procedure TestDeleteCreatedTree;
+var
+  J: TZJob;
+  Dir, Err: string;
+  S: TCreateSettings;
+begin
+  Dir := Root + '/tree';
+  WriteText(Dir + '/sub/entry.txt', 'keep in archive');
+  J := TZJob.Create(jkCreate);
+  try
+    J.Path := Root + '/tree.zip';
+    S := ZipSettings;
+    S.DeleteSources := True;
+    J.Settings := S;
+    J.Sources := TStringList.Create;
+    J.Sources.Add(Dir);
+    EqInt(RunJob(J, Err), TZ7Z_OK, 'create with delete succeeds');
+    Check(Pos('tree/sub/entry.txt', EntryNames(J.Path)) > 0, 'archive has the nested file');
+    Check(not DirectoryExists(Dir), 'create removes archived files and empty folders');
+    EqInt(J.DeleteFailures, 0, 'the whole input tree was removed');
+  finally
+    J.Free;
+  end;
+end;
+
+procedure TestCreateKeepsUnpackedFiles;
+var
+  J: TZJob;
+  Dir, Err: string;
+  S: TCreateSettings;
+begin
+  Dir := Root + '/mixed';
+  WriteText(Dir + '/archived.txt', 'input');
+  WriteText(Dir + '/.DS_Store', 'not collected');
+  WriteText(Dir + '/old.zip', 'previous output');
+  J := TZJob.Create(jkCreate);
+  try
+    J.Path := Dir + '/old.zip';
+    S := ZipSettings;
+    S.DeleteSources := True;
+    J.Settings := S;
+    J.Sources := TStringList.Create;
+    J.Sources.Add(Dir);
+    EqInt(RunJob(J, Err), TZ7Z_OK, 'create inside the source folder');
+    Check(not FileExists(Dir + '/archived.txt'), 'collected file removed');
+    Check(FileExists(Dir + '/.DS_Store'), 'uncollected file survives');
+    Check(Pos('mixed/archived.txt', EntryNames(J.Path)) > 0, 'the new output survives');
+    EqInt(J.DeleteFailures, 1, 'the nonempty folder is reported to the window');
+  finally
+    J.Free;
+  end;
+end;
+
 procedure TestCreate;
 var
   J: TZJob;
   Err, OutPath: string;
+  S: TCreateSettings;
   R: Integer;
 begin
   OutPath := Root + '/created.zip';
@@ -416,14 +470,19 @@ begin
 
   OutPath := Root + '/created-cancel.zip';
   DeleteFile(OutPath);
+  WriteText(Root + '/cancel/source.txt', 'keep me');
   J := TZJob.Create(jkCreate);
   try
     J.Path := OutPath;
-    J.Sources := Sources;
-    J.Settings := ZipSettings;
+    J.Sources := TStringList.Create;
+    J.Sources.Add(Root + '/cancel');
+    S := ZipSettings;
+    S.DeleteSources := True;
+    J.Settings := S;
     J.RequestCancel;
     R := RunJob(J, Err);
     EqInt(R, TZ7Z_E_CANCEL, 'create: a cancel reaches the engine');
+    Check(FileExists(Root + '/cancel/source.txt'), 'create: cancel retains the source tree');
   finally
     J.Free;
   end;
@@ -712,6 +771,8 @@ begin
   TestTest;
   TestExtractOne;
   TestCreate;
+  TestDeleteCreatedTree;
+  TestCreateKeepsUnpackedFiles;
   TestModify;
   TestRename;
   TestWriteBack;

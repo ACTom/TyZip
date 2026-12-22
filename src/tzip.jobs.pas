@@ -308,6 +308,7 @@ type
     { --- results; valid once TakeResult returned True --- }
     Ctx: TArchiveContext;
     Listing: TListing;
+    DeleteFailures: Integer;
 
     { The kind this job was created with. Changing it discards the payload so
       nothing from the old kind can be read as the new one. }
@@ -605,6 +606,11 @@ begin
     else
       Result := TzCreateArchive(AJob.FCreate.Path, AJob.FCreate.Settings,
         Set1.Recs, AError, AJob.FSink);
+    { The original selection contains only roots. Delete exactly what was
+      collected, before freeing the snapshot, without walking the tree again. }
+    if (Result = TZ7Z_OK) and AJob.FCreate.Settings.DeleteSources then
+      AJob.DeleteFailures := TzDeleteSources(Set1.Disk, nil, AJob.FCreate.Path,
+        AJob.FCreate.Settings.VolumeSize > 0);
   finally
     TzInputSetFree(Set1);
   end;
