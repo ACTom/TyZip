@@ -310,6 +310,7 @@ var
 
 begin
   ForceDirectories(Root + '/sub/deep');
+  ForceDirectories(Root + '/empty');
   WriteText(Root + '/a.txt', 'a');
   WriteText(Root + '/sub/b.txt', 'b');
   WriteText(Root + '/sub/c.txt', 'c');
@@ -321,6 +322,7 @@ begin
     Add('sub/b.txt');
     Add('sub/c.txt');
     Add('sub/deep/d.txt');
+    Add('empty');
     Set1 := TzCollectInputsMapped(Disk, Arc);
     try
       S := Default(TCreateSettings);
@@ -370,7 +372,8 @@ end;
 procedure TestSelectedIndices;
 var
   Ctx: TArchiveContext;
-  Err, Path: string;
+  Err, Path, Dest: string;
+  Indices: TLongWordArray;
   R, IdxA, IdxB, IdxC, IdxD: Integer;
   Listing: TListing;
   Selected: array of Boolean;
@@ -442,6 +445,27 @@ begin
     Check(SameIndices(TzSelectedIndices(Ctx, Listing, Selected),
       [LongWord(IdxB), LongWord(IdxC), LongWord(IdxD)]),
       'select: a short selection array only considers its rows');
+
+    { An empty index list means "extract everything" to the caller. }
+    Listing := TzListArchive(Ctx, '', '', ascName, False);
+    Selected := nil;
+    SetLength(Selected, Length(Listing));
+    IdxA := -1;
+    for R := 0 to High(Listing) do
+      if Listing[R].IsDir and (Listing[R].FullPath = 'empty') then
+      begin
+        Selected[R] := True;
+        IdxA := Listing[R].EntryIndex;
+      end;
+    Check(IdxA >= 0, 'select: explicit empty folder is listed');
+    Indices := TzSelectedIndices(Ctx, Listing, Selected);
+    Check(SameIndices(Indices, [LongWord(IdxA)]), 'select: empty folder extracts only itself');
+    Dest := Root + '/selected';
+    ForceDirectories(Dest);
+    EqInt(TzExtract(Ctx.Archive, Indices, Dest, '', Err), TZ7Z_OK, 'select: extract empty folder');
+    Check(DirectoryExists(Dest + '/empty'), 'select: empty folder created');
+    Check(not (FileExists(Dest + '/a.txt') or DirectoryExists(Dest + '/sub')),
+      'select: no unselected files or folders extracted');
   finally
     Ctx.Free;
   end;

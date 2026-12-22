@@ -1444,7 +1444,10 @@ begin
       for J := 0 to High(AContext.Entries) do
       begin
         E := AContext.Entries[J];
-        if SameText(Copy(E.Name, 1, Length(Prefix)), Prefix) then Mark[J] := True;
+        { An explicit directory may be empty. A synthetic folder's EntryIndex
+          can instead point to its first child, so match the path itself. }
+        if (E.IsDir and (E.Name = Item.FullPath)) or
+           SameText(Copy(E.Name, 1, Length(Prefix)), Prefix) then Mark[J] := True;
       end;
     end;
   end;
