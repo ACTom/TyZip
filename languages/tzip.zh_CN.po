@@ -276,6 +276,95 @@ msgstr "%s 的密码错误，请重新输入："
 msgid "Show password"
 msgstr "显示密码"
 
+# TyControls file and folder choosers
+msgid "New Folder"
+msgstr "新建文件夹"
+
+msgid "Folder name:"
+msgstr "文件夹名称："
+
+msgid "Folder path (type or paste, then Enter)"
+msgstr "输入或粘贴文件夹路径，按回车前往"
+
+msgid "Select Folder"
+msgstr "选择文件夹"
+
+msgid "Save As"
+msgstr "另存为"
+
+msgid "Look in:"
+msgstr "位置："
+
+msgid "File name:"
+msgstr "文件名："
+
+msgid "File type:"
+msgstr "文件类型："
+
+msgid "Up"
+msgstr "上一级"
+
+msgid "Details"
+msgstr "详细信息"
+
+msgid "List"
+msgstr "列表"
+
+msgid "Small icons"
+msgstr "小图标"
+
+msgid "Large icons"
+msgstr "大图标"
+
+msgid "Tiles"
+msgstr "平铺"
+
+msgid "%s File"
+msgstr "%s 文件"
+
+msgid "Pictures"
+msgstr "图片"
+
+msgid "Music"
+msgstr "音乐"
+
+msgid "Videos"
+msgstr "视频"
+
+msgid "Home"
+msgstr "个人文件夹"
+
+msgid "Devices"
+msgstr "设备"
+
+msgid "Pinned"
+msgstr "已固定"
+
+msgid "Recent"
+msgstr "最近使用"
+
+msgid "All Files (*.*)|*.*"
+msgstr "所有文件 (*.*)|*.*"
+
+# TyControls message titles and buttons
+msgid "Yes"
+msgstr "是"
+
+msgid "No"
+msgstr "否"
+
+msgid "Confirm"
+msgstr "确认"
+
+msgid "Information"
+msgstr "提示"
+
+msgid "Warning"
+msgstr "警告"
+
+msgid "Error"
+msgstr "错误"
+
 msgid "OK"
 msgstr "确定"
 
@@ -1132,3 +1221,102 @@ msgstr "Windows-1258（越南）"
 
 msgid "Windows-874 (Thai)"
 msgstr "Windows-874（泰文）"
+
+msgid "Favorites"
+msgstr "常用位置"
+
+msgid "Desktop"
+msgstr "桌面"
+
+msgid "Downloads"
+msgstr "下载"
+
+msgid "Documents"
+msgstr "文稿"
+
+msgid "Beside the archive"
+msgstr "压缩包所在文件夹"
+
+msgid "Archive folders"
+msgstr "压缩包目录"
+
+msgid "Folders"
+msgstr "文件夹"
+
+msgid "Search recent files"
+msgstr "搜索最近项目"
+
+msgid "%d archives"
+msgstr "%d 个压缩包"
+
+msgid "Batch extract…"
+msgstr "批量解压…"
+
+msgid "List view"
+msgstr "列表视图"
+
+msgid "Icon view"
+msgstr "图标视图"
+
+msgid "Show all columns"
+msgstr "显示全部列"
+
+msgid "More actions"
+msgstr "更多操作"
+
+msgid "Extract all"
+msgstr "全部解压"
+
+msgid "Extract selected"
+msgstr "解压所选"
+
+msgid "Switch appearance"
+msgstr "切换外观"
+
+msgid "Read-only"
+msgstr "只读"
+
+msgid "File preview"
+msgstr "文件预览"
+
+msgid "Original size"
+msgstr "原始大小"
+
+msgid "%d items    |    %d selected"
+msgstr "共 %d 项    |    已选择 %d 项"
+
+msgid "%s    →    %s packed"
+msgstr "%s    →    压缩后 %s"
+
+msgid "Extract range"
+msgstr "解压范围"
+
+msgid "Entire archive"
+msgstr "整个压缩包"
+
+msgid "%d selected"
+msgstr "所选 %d 项"
+
+msgid "%d items  ·  Estimated size %s"
+msgstr "共 %d 项  ·  预计占用 %s"
+
+msgid "Expand preview"
+msgstr "放大预览"
+
+msgid "Restore preview"
+msgstr "还原预览"
+
+msgid "Choose files to compress"
+msgstr "选择要压缩的文件"
+
+msgid "Extraction options"
+msgstr "解压选项"
+
+msgid "No matching archives"
+msgstr "没有匹配的压缩包"
+
+msgid "Copy CRC32"
+msgstr "复制 CRC32"
+
+msgid "Expand or collapse archive folders"
+msgstr "展开或收起压缩包目录"

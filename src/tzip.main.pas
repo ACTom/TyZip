@@ -14,7 +14,7 @@ uses
   tyControls.Types, tyControls.Controller, tyControls.BuiltinThemes, tyControls.Form,
   tyControls.Panel,
   tyControls.Button, tyControls.GlyphButtons, tyControls.IconFont, tyControls.ImageDraw,
-  tyControls.Icons.Lucide, tyControls.ToolBar, tyControls.TyLabel,
+  tyControls.Icons.Lucide, tzip.ui.workspace, tyControls.TyLabel,
   tyControls.Edit, tyControls.ComboBox, tyControls.CheckBox, tyControls.ListBox,
   tyControls.StatusBar, tyControls.Splitter, tyControls.Breadcrumb,
   tyControls.Menu, tyControls.ShellListView,
@@ -26,8 +26,7 @@ uses
   tyControls.ListView.Layout, tyControls.ImageCollection,
   tyControls.ProgressBar, tyControls.ActivityIndicator,
   tyControls.PaintPanel, tyControls.Painter, tyControls.StyleModel,
-  tyControls.FileSystem, tyControls.Dialogs, tyControls.Dialogs.FileDialog,
-  tyControls.Dialogs.SelectPath,
+  tyControls.FileSystem,
   { SynEdit is the preview viewer; the wrap view is still flagged experimental
     by its own unit, hence the warning note is expected here. }
   SynEdit, SynEditTypes, SynEditHighlighter, SynEditMiscClasses, SynGutter,
@@ -65,6 +64,11 @@ type
 
 const
   OverlayRevealMs = 140;
+  WorkspaceTitleHeight = 68;
+  WorkspaceWidth = 1310;
+  WorkspaceHeight = 810;
+  WelcomeWidth = 826;
+  WelcomeHeight = 532;
   { Listings for archives up to this many entries finish in a few tens of
     milliseconds, so they stay on the UI thread (no async flicker, no ordering
     surprises).  Bigger ones go to a worker. }
@@ -114,11 +118,13 @@ type
     FFormats: TFormatInfoArray;
     FReady: Boolean;
 
-    FTitleBar: TTyTitleBar;
+    FTitleBar: TWorkspaceTitleBar;
+    FSideTitleBar: TTyTitleBar;
     FMenuBar: TTyMenuBar;
     FMainMenu: TMainMenu;
 
     FSidePanel: TTyPanel;
+    FPlaces: array[0..2] of TTyGlyphButton;
     FFsTree: TFsSidebarTree;
     FArcNavTree: TTyTreeView;
     FArcListPaths: TStringList;
@@ -134,9 +140,15 @@ type
     { The crumbs currently shown, parallel to the breadcrumb items. }
     FCrumbs: TCrumbArray;
     FPathEditing: Boolean;
-    FToolBar: TTyToolBar;
-    FNewBtn, FOpenBtn, FExtractBtn, FTestBtn, FAddBtn, FDelBtn, FInfoBtn,
-    FConvertBtn: TTyGlyphButton;
+    FWorkspace: TTyPanel;
+    FTitleIcon: TImage;
+    FHeading, FTreeCaption, FTotals: TTyLabel;
+    FToolDivider: TTyPanel;
+    FTreeToggle: TTyGlyphButton;
+    FTools: TTyPopupMenu;
+    FAllColumns: Boolean;
+    FListBtn, FGridBtn, FSideBtn, FMoreBtn, FExtractMenuBtn, FModeBtn,
+    FNewBtn, FOpenBtn, FExtractBtn, FTestBtn, FAddBtn, FDelBtn, FConvertBtn: TTyGlyphButton;
     FLanguageMenu, FShowHiddenMenu, FThemeMenu, FModeMenu: TMenuItem;
     FNameEncodingMenu: TMenuItem;
     { About and Settings. On macOS the widgetset places them in the application
@@ -146,9 +158,9 @@ type
       and inside Tools elsewhere. }
     FSidebarMenu, FPreviewMenu: TMenuItem;
     FFilterEdit: TTyEdit;
-    FPreviewToggleBtn: TTyGlyphButton;
+    FPreviewToggleBtn, FSearchBtn: TTyGlyphButton;
     FStatus: TTyStatusBar;
-    FToolButtons: array of TTyGlyphButton;
+
 
     FFsList: TZipShellListView;
     FArcList: TArcListView;
@@ -168,7 +180,8 @@ type
       image controls below are still created by the window into the pane and its
       bar until their own step moves them. }
     FPreviewPanel: TPreviewPane;
-    FPreviewBar: TTyPanel;
+    FThumbnailPath: string;
+    FThumbnailIndex: Integer;
     { The image decoder's own state: the worker, what it is decoding for, and the
       generation that decides whether a finished decode still belongs here. The
       pixels themselves belong to the pane. }
@@ -324,7 +337,7 @@ type
     FListPending: Boolean;
     FFilterTimer: TTimer;
     FFilterTyped: string;
-    FListTotalBytes: QWord;
+    FListTotalBytes, FListPackedBytes: QWord;
     FListTotalFiles: Integer;
 
     { Path to re-select in the filesystem list once NavigateFs has rebuilt it
@@ -347,11 +360,7 @@ type
     { Further files handed over by the OS, opened one timer tick apart. }
     FPendingOpenPaths: TStringList;
     FOpenOneTimer: TTimer;
-    { Plain launch: an empty-window hint is shown a beat after the first paint,
-      so a pending "Open With" / double-click document event still wins. }
-    FStartupHint: TTyLabel;
-    { The welcome screen's own entries: a file chooser and a folder chooser. }
-    FStartupBrowseFiles, FStartupBrowseFolder: TTyButton;
+    FWelcome: TWelcomePane;
     { Cocoa's form scroll view can keep a titlebar-high scroll offset even when
       LCL reports range 0; this timer keeps snapping it back. }
     FScrollGuardTimer: TTimer;
@@ -359,8 +368,6 @@ type
       welcome hint or the opening card, never an empty window. }
     FStartupPhase: Boolean;
     FRecentArchives: TStringList;
-    FRecentTitle: TTyLabel;
-    FRecentList: TTyListBox;
     FExtractOnePath: string;
     { The entry the extract-one worker is pulling out: whether it is encrypted,
       and whether a wrong password already used the one automatic retry (#34). }
@@ -388,8 +395,15 @@ type
     procedure ScrollGuardTick(Sender: TObject);
     procedure FormResized(Sender: TObject);
     function  CacheEntryIsStale(const APath: string): Boolean;
-    procedure CreateToolButton(var ABtn: TTyGlyphButton; const ACaption,
-      AGlyph: string; AWidth: Integer; AOnClick: TNotifyEvent);
+    procedure BuildSidebar;
+    procedure LayoutWorkspace(Sender: TObject);
+    procedure PlaceClick(Sender: TObject);
+    procedure ModeClick(Sender: TObject);
+    procedure ViewClick(Sender: TObject);
+    procedure ColumnsClick(Sender: TObject);
+    procedure ToolsClick(Sender: TObject);
+    procedure BatchClick(Sender: TObject);
+    procedure ExtractAllClick(Sender: TObject);
     procedure CreatePathButton(var ABtn: TTyGlyphButton; const AHint,
       AGlyph: string; AOnClick: TNotifyEvent);
     procedure SetupArchiveColumns;
@@ -398,6 +412,8 @@ type
     function NodePath(ANode: PTyTreeNode): string;
     procedure SelectFsEntry(const APath: string);
     procedure FsTreePathChange(Sender: TObject);
+    procedure ToggleArchiveFolders(Sender: TObject);
+    procedure ArcTreeExpanded(Sender: TTyCustomTreeView; ANode: PTyTreeNode);
     procedure ArcNavNodeMoved(Sender: TTyCustomTreeView; ANode: PTyTreeNode);
     procedure ArcNavGetImage(Sender: TTyCustomTreeView; ANode: PTyTreeNode;
       AKind: TTyVTImageKind; AColumn: Integer; var AGhosted: Boolean;
@@ -458,6 +474,8 @@ type
       Shift: TShiftState; X, Y: Integer);
     procedure ApplyPreviewVisibility;
     procedure ClearPreview;
+    function PreviewSelectionRow: Integer;
+    procedure ShowArchiveSummary;
     procedure ShowPreviewHint(const AText: string);
     procedure ShowPreviewFile(const APath, AName: string);
     procedure LoadPreviewText(const APath, AName: string; ASize: Int64);
@@ -471,6 +489,7 @@ type
     { Resolve one bundle's icon NOW, on the main thread. }
     procedure ResolveAppIconNow(const APath: string);
     procedure PollImageLoad;
+    procedure ExpandPreview(Sender: TObject);
     procedure ApplyPreviewTheme;
     procedure PreviewFsAt(AIndex: Integer);
     procedure PreviewArchiveItem(const AItem: TListingItem);
@@ -661,7 +680,9 @@ type
     procedure DoCreateArchive(const ASources: TStringList; const APath: string;
       const ASettings: TCreateSettings);
     function CheckArchiveWritable: Boolean;
-    procedure DoExtract(AExtractAll: Boolean);
+    procedure PlaceDropped(AIndex: Integer);
+    procedure ExtractAtPlace(AIndex: PtrInt);
+    procedure DoExtract(AExtractAll: Boolean; const AInitialDest: string = '');
     { The entries AIndices names, as tzip.extract's conflict policy wants them. }
     function ExtractEntryList(const AIndices: TLongWordArray): TExtractEntryArray;
     function  ExtractFallbackDir(const AArchivePath: string): string;
@@ -697,10 +718,8 @@ type
     procedure FocusStartupList(AData: PtrInt);
     procedure RememberRecentArchive(const APath: string);
     procedure RecentArchiveActivate(Sender: TObject);
-    procedure LayoutStartupHint;
     procedure ShowStartupHint;
     procedure HideStartupHint;
-    procedure StartupBrowseFilesClick(Sender: TObject);
     procedure StartupBrowseFolderClick(Sender: TObject);
     procedure ApplyTabOrder;
     procedure ActivateFsDataAsync(AData: PtrInt);
@@ -796,10 +815,10 @@ begin
   Name := 'MainForm';
   Position := poScreenCenter;
   BorderIcons := [biSystemMenu, biMinimize, biMaximize];
-  Constraints.MinWidth := 980;
-  Constraints.MinHeight := 620;
-  Width := 1280;
-  Height := 820;
+  Constraints.MinWidth := WelcomeWidth;
+  Constraints.MinHeight := WelcomeHeight;
+  Width := WorkspaceWidth;
+  Height := WorkspaceHeight;
   KeyPreview := True;
   OnKeyDown := @FormKeyDown;
   OnCloseQuery := @FormCloseQuery;
@@ -866,6 +885,7 @@ begin
   { The provider itself stays registered with AppKit, but with no handler it can
     no longer call into a freed form. }
   TzInstallServices(nil);
+  TzDetachDragPlaces;
   {$ENDIF}
   { Construction can fail half-way -- BuildIcons or BuildUi raise before the
     overlay's timer exists -- and the destructor must not turn that original
@@ -1054,7 +1074,7 @@ begin
   if FContent <> nil then FContent.TabOrder := 0;
   if FSidePanel <> nil then FSidePanel.TabOrder := 1;
   if FPathPanel <> nil then FPathPanel.TabOrder := 2;
-  if FToolBar <> nil then FToolBar.TabOrder := 3;
+  FWorkspace.TabOrder := 0;
   if FStatus <> nil then FStatus.TabOrder := 4;
 end;
 
@@ -1064,118 +1084,331 @@ end;
 
 
 
-{ Centre the hint over the visible listing, not the whole content panel: the
-  preview pane on the right would otherwise paint over half of the text. }
-procedure TMainForm.LayoutStartupHint;
+procedure TMainForm.BuildSidebar;
+const
+  SectionStyle = 'font-size: 10px; font-weight: 600; color: alpha(var(--on-surface), 0.64);';
+  SideInk = 'color: alpha(var(--on-surface), 0.74);';
 var
-  Right, X, ButtonsLeft, ButtonsWidth, ButtonHeight, ButtonTop, Total, Y: Integer;
+  TopPanel, BottomPanel: TTyPanel;
+  B: TTyGlyphButton;
+  L: TTyLabel;
+
+  procedure Place(const AText, AGlyph: string; AIndex: Integer);
+  begin
+    B := WorkspaceButton(Self, TopPanel, AText, AGlyph, '', @PlaceClick);
+    B.Tag := AIndex;
+    if AIndex > 0 then FPlaces[AIndex - 1] := B;
+    B.GlyphColor := TyRGB(23, 111, 239);
+    B.GlyphSize := 19;
+    B.Spacing := 11;
+    B.Alignment := taLeftJustify;
+    B.StyleOverride := SideInk + 'font-size: 11px; border-radius: 8px;';
+    B.SetBounds(16, 100 + AIndex * 39, TopPanel.Width - 28, 37);
+    B.Anchors := [akLeft, akRight, akTop];
+  end;
+
 begin
-  if (FStartupHint = nil) or (FContent = nil) then Exit;
-  Right := FContent.ClientWidth;
-  if (FPreviewSplitter <> nil) and FPreviewSplitter.Visible then
-    Right := FPreviewSplitter.Left;
-  X := (Right - FStartupHint.Width) div 2;
-  if X < 8 then X := 8;
-  FStartupHint.Left := X;
+  FSideTitleBar := TTyTitleBar.Create(Self);
+  FSideTitleBar.Name := 'SidebarTitleBar';
+  FSideTitleBar.Parent := FSidePanel;
+  FSideTitleBar.Align := alTop;
+  FSideTitleBar.Height := WorkspaceTitleHeight;
+  FSideTitleBar.ParentCaption := False;
+  FSideTitleBar.Caption := '';
+  B := WorkspaceButton(FSideTitleBar, FSideTitleBar, '', TyIconPanelLeft,
+    rsMenuSidebar, @MenuSidebarClick);
+  B.Name := 'HideSidebar';
+  B.StyleOverride := SideInk;
+  B.GlyphSize := 20;
+  B.SetBounds(FSideTitleBar.Width - 47, (WorkspaceTitleHeight - 36) div 2, 34, 36);
+  B.Anchors := [akTop, akRight];
 
-  ButtonHeight := 32;
-  if FStartupBrowseFiles <> nil then ButtonHeight := FStartupBrowseFiles.Height;
-  ButtonsWidth := 0;
-  if FStartupBrowseFiles <> nil then ButtonsWidth := FStartupBrowseFiles.Width;
-  if FStartupBrowseFolder <> nil then
+  TopPanel := TTyPanel.Create(Self);
+  TopPanel.Parent := FSidePanel;
+  TopPanel.Top := WorkspaceTitleHeight;
+  TopPanel.Align := alTop;
+  TopPanel.Height := 305;
+  TopPanel.StyleOverride := GhostPanel;
+  TopPanel.Caption := '';
+  Artwork(TopPanel, 'TyZip.png').SetBounds(16, 10, 36, 36);
+  L := WorkspaceLabel(TopPanel, rsAppName, 'font-size: 16px; font-weight: 700;');
+  L.SetBounds(61, 9, 72, 38);
+  B := WorkspaceButton(Self, TopPanel, '', TyIconSquarePlus, rsMenuNew, @NewClick);
+  B.GlyphColor := TyRGB(23, 111, 239);
+  B.GlyphSize := 21;
+  B.SetBounds(TopPanel.Width - 50, 11, 32, 34);
+  B.Anchors := [akTop, akRight];
+  L := WorkspaceLabel(TopPanel, rsFavorites, SectionStyle);
+  L.SetBounds(22, 73, 156, 24);
+  Place(rsRecentArchives, TyIconClock, 0);
+  Place(rsDesktop, TyIconMonitor, 1);
+  Place(rsDownloads, TyIconCircleArrowDown, 2);
+  Place(rsDocuments, TyIconFileText, 3);
+  FTreeCaption := WorkspaceLabel(TopPanel, rsDiskTree, SectionStyle);
+  FTreeCaption.SetBounds(22, 270, TopPanel.Width - 74, 26);
+  FTreeCaption.Anchors := [akLeft, akTop, akRight];
+  FTreeToggle := WorkspaceButton(Self, TopPanel, '', TyIconChevronDown,
+    rsToggleArchiveFolders, @ToggleArchiveFolders);
+  FTreeToggle.Name := 'ToggleArchiveFolders';
+  FTreeToggle.GlyphSize := 16;
+  FTreeToggle.StyleOverride := SideInk;
+  FTreeToggle.SetBounds(TopPanel.Width - 51, 268, 30, 30);
+  FTreeToggle.Anchors := [akTop, akRight];
+  FTreeToggle.Visible := False;
+  BottomPanel := TTyPanel.Create(Self);
+  BottomPanel.Parent := FSidePanel;
+  BottomPanel.Align := alBottom;
+  BottomPanel.Height := 48;
+  BottomPanel.StyleOverride := GhostPanel;
+  BottomPanel.Caption := '';
+  B := WorkspaceButton(Self, BottomPanel, rsDlgSettings, TyIconSettings, '', @MenuSettingsClick);
+  B.GlyphColor := TyRGB(23, 111, 239);
+  B.Spacing := 11;
+  B.GlyphSize := 20;
+  B.StyleOverride := SideInk + 'font-size: 11px;';
+  B.SetBounds(16, 0, 112, 36);
+  B.Alignment := taLeftJustify;
+  FModeBtn := WorkspaceButton(Self, BottomPanel, '', TyIconMoon, rsToggleMode, @ModeClick);
+  FModeBtn.Name := 'SwitchMode';
+  FModeBtn.GlyphSize := 20;
+  FModeBtn.StyleOverride := SideInk;
+  FModeBtn.SetBounds(BottomPanel.Width - 49, 0, 34, 36);
+  FModeBtn.Anchors := [akTop, akRight];
+end;
+
+procedure TMainForm.PlaceClick(Sender: TObject);
+var
+  Dirs: TStringArray;
+  I: Integer;
+begin
+  if FJob <> nil then Exit;
+  I := TControl(Sender).Tag;
+  if I = 0 then
+    ToolsClick(Sender)
+  else
   begin
-    if ButtonsWidth > 0 then Inc(ButtonsWidth, 8);
-    Inc(ButtonsWidth, FStartupBrowseFolder.Width);
+    Dirs := QuickDestinations;
+    if DirectoryExists(Dirs[I - 1]) then NavigateFs(Dirs[I - 1])
+    else ShowError(Format(rsErrFolderNotFoundFmt, [Dirs[I - 1]]));
   end;
-  ButtonsLeft := X + (FStartupHint.Width - ButtonsWidth) div 2;
-  if ButtonsLeft < 8 then ButtonsLeft := 8;
+end;
 
-  Total := FStartupHint.Height + 12 + ButtonHeight;
-  if (FRecentList <> nil) and FRecentList.Visible then
-    Inc(Total, 16 + FRecentTitle.Height + 4 + FRecentList.Height);
+procedure TMainForm.ModeClick(Sender: TObject);
+begin
+  if TyDefaultController.Mode = 'dark' then ApplyMode('light')
+  else ApplyMode('dark');
+end;
 
-  Y := (FContent.ClientHeight - Total) div 2;
-  { Before the form has a size ClientHeight is 0; a negative Top would put the
-    label above the client area (and would enable form auto-scrolling even
-    though AutoScroll is off).  ContentResize re-centres it once sized. }
-  if Y < 8 then Y := 8;
-  FStartupHint.Top := Y;
+procedure TMainForm.LayoutWorkspace(Sender: TObject);
+var
+  R, X, Y, W, BtnWidth: Integer;
+  HasArc, InBrowser, Wide: Boolean;
+  Column: TTyColumn;
+  Key: TArchiveSortColumn;
 
-  ButtonTop := Y + FStartupHint.Height + 12;
-  if FStartupBrowseFiles <> nil then
+  procedure Tool(B: TTyGlyphButton; AWidth: Integer; AVisible: Boolean);
   begin
-    FStartupBrowseFiles.Left := ButtonsLeft;
-    FStartupBrowseFiles.Top := ButtonTop;
+    B.Visible := InBrowser and AVisible;
+    if not B.Visible then Exit;
+    B.ShowCaption := (B.Caption <> '') and (AWidth > 45);
+    Dec(R, AWidth);
+    B.SetBounds(R, Y, AWidth, 36);
+    Dec(R, 2);
   end;
-  if FStartupBrowseFolder <> nil then
+
+begin
+  if (FWelcome = nil) or (csDestroying in ComponentState) then Exit;
+  InBrowser := not FStartupPhase;
+  HasArc := FMode = nkArchive;
+  Y := (FTitleBar.Height - 36) div 2;
+  FSideBtn.Visible := InBrowser and not FSidePanel.Visible;
+  X := 23;
+  if FSideBtn.Visible then
   begin
-    FStartupBrowseFolder.Left := ButtonsLeft + FStartupBrowseFiles.Width + 8;
-    FStartupBrowseFolder.Top := ButtonTop;
+    FSideBtn.SetBounds(Max(96, FTitleBar.CaptionLayout.SystemButtons.Right + 8), Y, 34, 36);
+    X := FSideBtn.Left + FSideBtn.Width + 22;
+  end;
+  R := FTitleBar.ClientWidth - 20;
+  Wide := R - X > 810;
+  BtnWidth := IfThen(Wide, 80, 38);
+  Tool(FExtractMenuBtn, 32, HasArc);
+  if HasArc then Inc(R);
+  Tool(FExtractBtn, 98, HasArc);
+  Dec(R, 10);
+  Tool(FMoreBtn, 36, True);
+  Tool(FDelBtn, 36, HasArc);
+  FToolDivider.Visible := InBrowser and HasArc;
+  FToolDivider.SetBounds(R - 8, Y + 8, 1, 20);
+  Dec(R, 16);
+  Tool(FConvertBtn, IfThen(Wide, 96, 38), HasArc);
+  Tool(FTestBtn, BtnWidth, HasArc);
+  Tool(FAddBtn, BtnWidth, HasArc);
+  Tool(FNewBtn, 94, not HasArc);
+  Tool(FOpenBtn, 98, not HasArc);
+  FTitleIcon.Visible := InBrowser and HasArc and (R > X + 90);
+  if FTitleIcon.Visible then
+  begin
+    FTitleIcon.SetBounds(X, Y, 36, 36);
+    Inc(X, 46);
+  end;
+  FHeading.Visible := InBrowser;
+  FHeading.SetBounds(X, Y, Max(0, R - X - 12), 36);
+  FHeading.Hint := FHeading.Caption;
+  FHeading.ShowHint := True;
+  R := FPathPanel.ClientWidth - 15;
+  FPreviewToggleBtn.SetBounds(R - 36, 11, 32, 32);
+  FGridBtn.SetBounds(R - 88, 11, 40, 32);
+  FListBtn.SetBounds(R - 128, 11, 40, 32);
+  W := EnsureRange(R div 5, 104, 220);
+  FFilterEdit.SetBounds(R - 141 - W, 11, W, 32);
+  FSearchBtn.Visible := HasArc;
+  FSearchBtn.SetBounds(FFilterEdit.Left - 36, 11, 32, 32);
+  FBreadcrumb.Width := Max(12, FFilterEdit.Left - FBreadcrumb.Left - 8 - IfThen(HasArc, 36, 0));
+  FPathEdit.BoundsRect := FBreadcrumb.BoundsRect;
+  if FAllColumns or not FArcList.Showing then Exit;
+  { Reserve the scrollbar and keep name and size readable. Restore the other
+    columns in order as the window grows or the expanded preview closes. }
+  W := FArcList.Width - 19 - TTyColumn(FArcList.Header.Columns.Items[Ord(ascSize)]).Width;
+  for Key in [ascPacked, ascModified] do
+  begin
+    Column := TTyColumn(FArcList.Header.Columns.Items[Ord(Key)]);
+    Column.Visible := W >= Column.Width + 184;
+    if Column.Visible then Dec(W, Column.Width);
+  end;
+  TTyColumn(FArcList.Header.Columns.Items[Ord(ascName)]).Width := Max(100, W);
+end;
+
+procedure TMainForm.ViewClick(Sender: TObject);
+const
+  Selected = 'background: var(--surface); color: var(--on-surface); border: 1px solid var(--border); border-radius: 8px;';
+  Inactive = 'background: var(--surface-alt); color: var(--secondary-ink); border-radius: 8px;';
+var
+  V: TTyListViewStyle;
+begin
+  if Sender = FGridBtn then V := lvsIcon else V := lvsReport;
+  FArcList.ViewStyle := V;
+  FFsList.ViewStyle := V;
+  FListBtn.StyleOverride := Inactive;
+  FGridBtn.StyleOverride := Inactive;
+  if V = lvsReport then FListBtn.StyleOverride := Selected
+  else FGridBtn.StyleOverride := Selected;
+end;
+
+procedure TMainForm.ColumnsClick(Sender: TObject);
+var
+  Col: TArchiveSortColumn;
+  C: TTyColumn;
+begin
+  if Sender <> nil then FAllColumns := not FAllColumns;
+  for Col := Low(Col) to High(Col) do
+  begin
+    C := FArcList.Header.Columns.Items[Ord(Col)] as TTyColumn;
+    C.Visible := FAllColumns or (Col in [ascName, ascSize, ascPacked, ascModified]);
+  end;
+  LayoutWorkspace(nil);
+end;
+
+procedure TMainForm.ToolsClick(Sender: TObject);
+var
+  Pt: TPoint;
+  I: Integer;
+  B: TControl;
+
+  function Add(const S: string; AClick: TNotifyEvent): TMenuItem;
+  begin
+    Result := TMenuItem.Create(FTools);
+    Result.Caption := S;
+    Result.OnClick := AClick;
+    FTools.Items.Add(Result);
   end;
 
-  if (FRecentList <> nil) and FRecentList.Visible then
+begin
+  B := TControl(Sender);
+  FTools.Items.Clear;
+  if Sender = FExtractMenuBtn then
   begin
-    FRecentTitle.Left := X;
-    FRecentTitle.Top := ButtonTop + ButtonHeight + 16;
-    FRecentList.Left := X;
-    FRecentList.Top := FRecentTitle.Top + FRecentTitle.Height + 4;
+    Add(rsExtractSelected, @ExtractClick).Enabled := SelectedArchiveRows > 0;
+    Add(rsExtractAll, @ExtractAllClick);
+    Add(rsBatchExtract, @BatchClick);
+  end
+  else if Sender = FMoreBtn then
+  begin
+    if FMode = nkArchive then
+    begin
+      Add(rsMenuInfo, @InfoClick);
+      Add(rsMenuFind, @SearchClick);
+      Add(rsAllColumns, @ColumnsClick).Checked := FAllColumns;
+      Add(rsMenuAddFolder, @MenuAddFolderClick).Enabled := FAddBtn.Enabled;
+      Add('-', nil);
+    end;
+    Add(rsMenuOpen, @OpenClick);
+    Add(rsMenuNew, @NewClick);
+    Add(rsBatchExtract, @BatchClick);
+    Add(rsMenuSettings, @MenuSettingsClick);
+  end
+  else
+  begin
+    for I := 0 to FRecentArchives.Count - 1 do
+      if FileExists(FRecentArchives[I]) then
+        Add(ExtractFileName(FRecentArchives[I]), @RecentArchiveActivate).Tag := I;
+    if FTools.Items.Count > 0 then Add('-', nil);
+    Add(rsMenuOpen, @OpenClick);
+  end;
+  Pt := B.ClientToScreen(Point(0, B.Height + 3));
+  FTools.PopUp(Pt.X, Pt.Y);
+end;
+
+procedure TMainForm.ExtractAllClick(Sender: TObject);
+begin
+  DoExtract(True);
+end;
+
+procedure TMainForm.BatchClick(Sender: TObject);
+var
+  D: TZipOpenDialog;
+begin
+  if FJob <> nil then Exit;
+  D := TZipOpenDialog.Create(Self);
+  try
+    D.Title := rsBatchExtract;
+    D.Filter := rsArchiveFilter;
+    D.Options := [ofAllowMultiSelect, ofFileMustExist];
+    D.InitialDir := FFsPath;
+    if D.InitialDir = '' then D.InitialDir := GetUserDir;
+    if D.Execute and (D.Files.Count > 0) then StartExtractFrom(D.Files);
+  finally
+    D.Free;
   end;
 end;
 
 procedure TMainForm.ShowStartupHint;
-var
-  I: Integer;
-  P: string;
 begin
-  if FStartupHint = nil then Exit;
-  FRecentList.Items.BeginUpdate;
-  try
-    FRecentList.Items.Clear;
-    for I := 0 to FRecentArchives.Count - 1 do
-    begin
-      P := FRecentArchives[I];
-      if FileExists(P) then FRecentList.Items.Add(P);
-    end;
-  finally
-    FRecentList.Items.EndUpdate;
-  end;
-  FRecentList.Height := 24 * FRecentList.Items.Count + 6;
-  if FRecentList.Height > 150 then FRecentList.Height := 150;
-  FRecentTitle.Visible := FRecentList.Items.Count > 0;
-  FRecentList.Visible := FRecentList.Items.Count > 0;
-  if FStartupBrowseFiles <> nil then FStartupBrowseFiles.Visible := True;
-  if FStartupBrowseFolder <> nil then FStartupBrowseFolder.Visible := True;
-  LayoutStartupHint;
-  FStartupHint.Visible := True;
-  FStartupHint.BringToFront;
-  if FStartupBrowseFiles <> nil then FStartupBrowseFiles.BringToFront;
-  if FStartupBrowseFolder <> nil then FStartupBrowseFolder.BringToFront;
-  if FRecentTitle.Visible then
-  begin
-    FRecentTitle.BringToFront;
-    FRecentList.BringToFront;
-  end;
-  { The welcome screen is the only state with no archive and no folder: grey out
-    the archive-only toolbar actions now. LoadFsUi/LoadArchiveUi run this again
-    after the first navigation; until this call the buttons kept their creation
-    default, Enabled=true (ticket 41). }
+  Width := WelcomeWidth;
+  Height := WelcomeHeight;
+  FWelcome.RefreshRecent;
+  FWelcome.ShowWelcome(True);
+  FWelcome.BringToFront;
+  FStatus.Visible := False;
+  FSplitter.Visible := False;
+  FTitleBar.Height := WelcomeTitleHeight;
+  LayoutWorkspace(nil);
   RefreshActions;
 end;
 
 procedure TMainForm.HideStartupHint;
 begin
-  if FStartupHint <> nil then FStartupHint.Visible := False;
-  if FStartupBrowseFiles <> nil then FStartupBrowseFiles.Visible := False;
-  if FStartupBrowseFolder <> nil then FStartupBrowseFolder.Visible := False;
-  if FRecentTitle <> nil then FRecentTitle.Visible := False;
-  if FRecentList <> nil then FRecentList.Visible := False;
-end;
-
-{ The welcome screen's file chooser: the same archive dialog the toolbar's
-  "Open" uses. }
-procedure TMainForm.StartupBrowseFilesClick(Sender: TObject);
-begin
-  OpenClick(Sender);
+  if (FWelcome <> nil) and FWelcome.Visible then
+  begin
+    FWelcome.ShowWelcome(False);
+    if WindowState = wsNormal then
+      SetBounds(Max(Screen.WorkAreaLeft, Left - (WorkspaceWidth - Width) div 2),
+        Max(Screen.WorkAreaTop, Top - (WorkspaceHeight - Height) div 2),
+        Min(WorkspaceWidth, Screen.WorkAreaWidth), Min(WorkspaceHeight, Screen.WorkAreaHeight));
+  end;
+  FStatus.Visible := True;
+  FTitleBar.Height := WorkspaceTitleHeight;
+  Constraints.MinWidth := 980;
+  Constraints.MinHeight := 620;
 end;
 
 { The welcome screen's folder chooser: pick any folder and enter the file
@@ -1185,7 +1418,7 @@ var
   Dir: string;
 begin
   Dir := GetUserDir;
-  if not TySelectDirectory(rsStartupChooseFolder, '', Dir) then Exit;
+  if not TzSelectDirectory(rsStartupChooseFolder, Dir) then Exit;
   if Dir = '' then Exit;
   NavigateFs(Dir);
 end;
@@ -1211,14 +1444,14 @@ procedure TMainForm.RecentArchiveActivate(Sender: TObject);
 var
   P: string;
 begin
-  if (FRecentList = nil) or (FRecentList.ItemIndex < 0) then Exit;
-  P := FRecentList.Items[FRecentList.ItemIndex];
+  if Sender is TMenuItem then P := FRecentArchives[TMenuItem(Sender).Tag]
+  else P := FWelcome.SelectedPath;
+  if P = '' then Exit;
   if not FileExists(P) then
   begin
     ShowError(Format(rsErrFileNotFoundFmt, [P]));
     Exit;
   end;
-  HideStartupHint;
   StartOpenArchive(P, ExtractFileName(P), nil, False,
     ExcludeTrailingPathDelimiter(ExtractFileDir(P)), False, jpOpenBrowse, '');
 end;
@@ -1245,16 +1478,14 @@ end;
 
 
 procedure TMainForm.BuildUi;
-var
-  X, I: Integer;
-  Sep: TTyToolSeparator;
-  P: TTyPanel;
 begin
   TyRegisterBuiltinThemes;
   { SynEdit's default editor font quality is fqNonAntialiased on every platform;
     set it once here so no editor the app creates inherits jagged text. }
   SynDefaultFontQuality := fqDefault;
   TyDefaultController.ThemeName := 'default';
+  TyDefaultController.Density := tdModern;
+  TyDefaultController.StyleOverride := WorkspaceStyle;
   Self.Controller := TyDefaultController;
 
   { The form holds the title bar and the content directly: 4.x TTyForm dropped the
@@ -1263,162 +1494,125 @@ begin
   FMainMenu := TMainMenu.Create(Self);
   FMainMenu.Name := 'MainMenu1';
 
-  FTitleBar := TTyTitleBar.Create(Self);
-  FTitleBar.Parent := Self;
+  { Keep the primary title bar on the always-visible side of the splitter.
+    TyControls links the left bar to its window actions and native buttons. }
+  FWorkspace := TTyPanel.Create(Self);
+  FWorkspace.Parent := Self;
+  FWorkspace.Align := alClient;
+  FWorkspace.Caption := '';
+  FWorkspace.StyleOverride := FlatPanel;
+  FTitleBar := TWorkspaceTitleBar.Create(Self);
+  FTitleBar.Parent := FWorkspace;
   FTitleBar.Align := alTop;
-  FTitleBar.Height := 36;
-  FTitleBar.Caption := rsAppName;
-  FTitleBar.ShowIcon := True;
-  FTitleBar.TitleAlignment := taLeftJustify;
-
+  FTitleBar.Height := WorkspaceTitleHeight;
+  FTitleBar.ParentCaption := False;
+  FTitleBar.Caption := '';
+  FTitleBar.ShowIcon := False;
   FMenuBar := TTyMenuBar.Create(Self);
   FMenuBar.Parent := FTitleBar;
   FMenuBar.Align := alLeft;
-  FMenuBar.BorderSpacing.Top := 5;
-  FMenuBar.BorderSpacing.Bottom := 5;
   FMenuBar.Menu := FMainMenu;
   FMenuBar.AutoSizeWidth := True;
-
   Self.TitleBar := FTitleBar;
   Self.MenuBar := FMenuBar;
 
-  { Navigation bar: back / forward / up, editable breadcrumb, filter on its right.
-    It is created before the toolbar; explicit Top values put the toolbar ABOVE it
-    (LCL's alTop stack sorts its children by Top). }
-  FPathPanel := TTyPanel.Create(Self);
-  FPathPanel.Parent := Self;
-  FPathPanel.Align := alTop;
-  FPathPanel.Height := 44;
-  FPathPanel.Top := 96;
-  FPathPanel.Caption := '';
+  FSideBtn := WorkspaceButton(Self, FTitleBar, '', TyIconPanelLeft,
+    rsMenuSidebar, @MenuSidebarClick);
+  FSideBtn.Name := 'ShowSidebar';
+  FSideBtn.GlyphSize := 20;
+  FTitleIcon := Artwork(FTitleBar, 'archive.png');
+  FHeading := WorkspaceLabel(FTitleBar, '', 'font-size: 14px; font-weight: 600;');
+  FHeading.Name := 'WorkspaceTitle';
+  FToolDivider := WorkspaceRule(FTitleBar, 0, 0, 1, 20);
+  FNewBtn := WorkspaceButton(Self, FTitleBar, rsToolNew, TyIconSquarePlus,
+    rsMenuNew, @NewClick);
+  FOpenBtn := WorkspaceButton(Self, FTitleBar, rsToolOpen, TyIconFolderOpen,
+    rsMenuOpen, @OpenClick);
+  FAddBtn := WorkspaceButton(Self, FTitleBar, rsToolAdd, TyIconSquarePlus,
+    rsMenuAddFiles, @AddClick);
+  FTestBtn := WorkspaceButton(Self, FTitleBar, rsToolTest, TyIconShieldCheck,
+    rsMenuTest, @TestClick);
+  FConvertBtn := WorkspaceButton(Self, FTitleBar, rsToolConvert, TyIconArrowRightLeft,
+    rsMenuConvert, @MenuConvertClick);
+  FDelBtn := WorkspaceButton(Self, FTitleBar, '', TyIconTrash2, rsMenuDelete, @DeleteClick);
+  FMoreBtn := WorkspaceButton(Self, FTitleBar, '', TyIconEllipsis, rsMore, @ToolsClick);
+  FExtractBtn := WorkspaceButton(Self, FTitleBar, rsToolExtract, TyIconDownload,
+    rsMenuExtract, @ExtractClick);
+  FExtractBtn.StyleClass := 'primary';
+  FExtractBtn.Name := 'ExtractButton';
+  FExtractBtn.StyleOverride := 'color: #ffffff; padding: 4px 12px; border-radius: 9px 0px 0px 9px; font-weight: 600;';
+  FExtractMenuBtn := WorkspaceButton(Self, FTitleBar, '', TyIconChevronDown,
+    rsQuickExtract, @ToolsClick);
+  FExtractMenuBtn.StyleClass := 'primary';
+  FExtractMenuBtn.StyleOverride := 'color: #ffffff; border-radius: 0px 9px 9px 0px;';
+  FExtractMenuBtn.GlyphSize := 15;
+  FTools := TTyPopupMenu.Create(Self);
+  FTools.Controller := TyDefaultController;
 
-  CreatePathButton(FBackBtn, rsMenuBack, TyIconArrowLeft, @BackClick);
-  FBackBtn.Left := 8; FBackBtn.Top := 8;
-  CreatePathButton(FForwardBtn, rsMenuForward, TyIconArrowRight, @ForwardClick);
-  FForwardBtn.Left := 42; FForwardBtn.Top := 8;
+  FPathPanel := TTyPanel.Create(Self);
+  FPathPanel.Parent := FWorkspace;
+  FPathPanel.Top := WorkspaceTitleHeight;
+  FPathPanel.Align := alTop;
+  FPathPanel.Height := 54;
+  FPathPanel.Caption := '';
+  WorkspaceRule(FPathPanel, 0, 0, FPathPanel.Width, 1).Align := alTop;
+  WorkspaceRule(FPathPanel, 0, 53, FPathPanel.Width, 1).Align := alBottom;
+  WorkspaceRule(FPathPanel, 121, 17, 1, 20);
+
+  CreatePathButton(FBackBtn, rsMenuBack, TyIconChevronLeft, @BackClick);
+  FBackBtn.SetBounds(14, 11, 30, 32);
+  CreatePathButton(FForwardBtn, rsMenuForward, TyIconChevronRight, @ForwardClick);
+  FForwardBtn.SetBounds(48, 11, 30, 32);
   CreatePathButton(FUpBtn, rsMenuUp, TyIconArrowUp, @UpClick);
-  FUpBtn.Left := 76; FUpBtn.Top := 8;
+  FUpBtn.SetBounds(82, 11, 30, 32);
 
   FBreadcrumb := TTyBreadcrumb.Create(Self);
   FBreadcrumb.Parent := FPathPanel;
-  FBreadcrumb.Left := 118;
-  FBreadcrumb.Top := 8;
-  FBreadcrumb.Height := 28;
-  FBreadcrumb.Width := 620;
-  FBreadcrumb.Anchors := [akLeft, akTop, akRight];
+  FBreadcrumb.SetBounds(128, 11, 300, 32);
+  FBreadcrumb.StyleOverride := GhostPanel;
   FBreadcrumb.OnCrumbClick := @CrumbClick;
   FBreadcrumb.OnDblClick := @BreadcrumbDblClick;
 
-  { Filter lives at the right end of the navigation bar. }
   FFilterEdit := TTyEdit.Create(Self);
   FFilterEdit.Parent := FPathPanel;
-  FFilterEdit.Width := 220;
-  FFilterEdit.Height := 28;
-  FFilterEdit.Top := 8;
-  FFilterEdit.Anchors := [akTop, akRight];
-  FFilterEdit.AnchorSide[akRight].Control := FPathPanel;
-  FFilterEdit.AnchorSide[akRight].Side := asrRight;
-  FFilterEdit.BorderSpacing.Right := 10;
   FFilterEdit.TextHint := rsFilterHint;
+  FFilterEdit.StyleOverride := 'background: var(--surface-alt); border-radius: 8px;';
   FFilterEdit.OnChange := @FilterChange;
   FFilterEdit.Name := 'FilterEdit';
 
-  { Preview-pane toggle lives to the right of the filter, not inside the pane
-    itself, so it stays reachable when the pane is collapsed. }
-  CreatePathButton(FPreviewToggleBtn, rsPreviewHideHint, TyIconPanelRightClose,
+  CreatePathButton(FSearchBtn, rsMenuFind, TyIconSearch, @SearchClick);
+  CreatePathButton(FListBtn, rsListView, TyIconList, @ViewClick);
+  FListBtn.Name := 'ListView';
+  CreatePathButton(FGridBtn, rsGridView, TyIconLayoutGrid, @ViewClick);
+  FGridBtn.Name := 'GridView';
+  CreatePathButton(FPreviewToggleBtn, rsPreviewHideHint, TyIconPanelRight,
     @MenuPreviewClick);
-  { Keep this a pure glyph button: no Name/Caption is assigned, so the button
-    does not reserve caption space beside the icon. }
-  FPreviewToggleBtn.Caption := '';
-  FPreviewToggleBtn.AutoSize := False;
-  { CreatePathButton leaves Top at 0, but the navigation bar is 44px tall and
-    the button 28px: the three navigation buttons set Top := 8 by hand right
-    after their factory call, and this one has to match or it sits glued to the
-    bar's top edge. }
-  FPreviewToggleBtn.Top := 8;
-  FPreviewToggleBtn.Width := 30;
-  FPreviewToggleBtn.Anchors := [akTop, akRight];
-  FPreviewToggleBtn.AnchorSide[akRight].Control := FPathPanel;
-  FPreviewToggleBtn.AnchorSide[akRight].Side := asrRight;
-  FPreviewToggleBtn.BorderSpacing.Right := 10;
-  { Shift the filter left by the button's width and a small gap. }
-  FFilterEdit.AnchorSide[akRight].Control := FPreviewToggleBtn;
-  FFilterEdit.AnchorSide[akRight].Side := asrLeft;
-  FFilterEdit.BorderSpacing.Right := 8;
+  FPreviewToggleBtn.GlyphSize := 20;
 
-  { In-place address editor: a double-click on the breadcrumb swaps this edit in. }
   FPathEdit := TTyEdit.Create(Self);
   FPathEdit.Parent := FPathPanel;
-  FPathEdit.Left := FBreadcrumb.Left;
-  FPathEdit.Top := FBreadcrumb.Top;
-  FPathEdit.Width := FBreadcrumb.Width;
-  FPathEdit.Height := FBreadcrumb.Height;
   FPathEdit.Visible := False;
-  FPathEdit.Anchors := [akLeft, akTop, akRight];
-  FPathEdit.AnchorSide[akRight].Control := FFilterEdit;
-  FPathEdit.AnchorSide[akRight].Side := asrLeft;
-  FPathEdit.BorderSpacing.Right := 8;
   FPathEdit.OnKeyDown := @PathEditKeyDown;
   FPathEdit.OnExit := @PathEditExit;
   FPathEdit.Name := 'PathEdit';
 
-  { The breadcrumb stops where the filter starts, so overflow elides before it
-    can run underneath the filter box. }
-  FBreadcrumb.AnchorSide[akRight].Control := FFilterEdit;
-  FBreadcrumb.AnchorSide[akRight].Side := asrLeft;
-  FBreadcrumb.BorderSpacing.Right := 8;
-
-  { Toolbar: big buttons with the glyph stacked ABOVE the caption. }
-  FToolBar := TTyToolBar.Create(Self);
-  FToolBar.Parent := Self;
-  FToolBar.Align := alTop;
-  FToolBar.Top := 36;
-  FToolBar.Height := 52;
-  FToolBar.Flat := True;
-  FToolBar.ShowCaptions := True;
-  FToolBar.ButtonHeight := 40;
-  FToolBar.ButtonSpacing := 6;
-  FToolBar.Indent := 10;
-  FToolBar.Caption := '';
-
-  X := 10;
-  CreateToolButton(FNewBtn, rsToolNew, TyIconFilePlus, 92, @NewClick);
-  FNewBtn.Left := X; Inc(X, FNewBtn.Width + 4);
-  CreateToolButton(FOpenBtn, rsToolOpen, TyIconFolderOpen, 92, @OpenClick);
-  FOpenBtn.Left := X; Inc(X, FOpenBtn.Width + 6);
-  Sep := TTyToolSeparator.Create(Self); Sep.Parent := FToolBar;
-  Sep.Left := X; Sep.Top := 12; Sep.Width := 8; Inc(X, 12);
-  CreateToolButton(FExtractBtn, rsToolExtract, TyIconArchiveRestore, 102, @ExtractClick);
-  FExtractBtn.Left := X; Inc(X, FExtractBtn.Width + 4);
-  CreateToolButton(FTestBtn, rsToolTest, TyIconShieldCheck, 88, @TestClick);
-  FTestBtn.Left := X; Inc(X, FTestBtn.Width + 6);
-  Sep := TTyToolSeparator.Create(Self); Sep.Parent := FToolBar;
-  Sep.Left := X; Sep.Top := 12; Sep.Width := 8; Inc(X, 12);
-  CreateToolButton(FAddBtn, rsToolAdd, TyIconPlus, 90, @AddClick);
-  FAddBtn.Left := X; Inc(X, FAddBtn.Width + 4);
-  CreateToolButton(FDelBtn, rsToolDelete, TyIconTrash2, 94, @DeleteClick);
-  FDelBtn.Left := X; Inc(X, FDelBtn.Width + 4);
-  CreateToolButton(FInfoBtn, rsToolInfo, TyIconInfo, 84, @InfoClick);
-  FInfoBtn.Left := X; Inc(X, FInfoBtn.Width + 4);
-  CreateToolButton(FConvertBtn, rsToolConvert, TyIconRefreshCw, 96, @MenuConvertClick);
-  FConvertBtn.Left := X; Inc(X, FConvertBtn.Width + 8);
-
   FStatus := TTyStatusBar.Create(Self);
-  FStatus.Parent := Self;
+  FStatus.Parent := FWorkspace;
   FStatus.Align := alBottom;
-  FStatus.Height := 26;
+  FStatus.Height := 38;
   FStatus.SimplePanel := True;
+  FTotals := WorkspaceLabel(FStatus, '', 'font-size: 10px; color: var(--secondary-ink);');
+  FTotals.Align := alRight;
+  FTotals.Width := 320;
+  FTotals.Alignment := taRightJustify;
+  FTotals.BorderSpacing.Right := 20;
 
   FSidePanel := TTyPanel.Create(Self);
   FSidePanel.Parent := Self;
   FSidePanel.Align := alLeft;
-  FSidePanel.Width := 260;
+  FSidePanel.Width := 218;
   FSidePanel.Caption := '';
-
-  { No heading. macOS source lists do not carry one, and it cost 30 px of vertical
-    space that the content pane does not lose: the sidebar's first row started a
-    header's height below the file list's first row, so the two columns never lined
-    up. The tree now begins where the list's header begins. }
+  BuildSidebar;
 
   { Custom filesystem sidebar: unlike the stock TTyShellTreeView constructor this
     does not scan /Volumes at startup. It reads only "/" and expands one folder at
@@ -1441,20 +1635,21 @@ begin
   FFsTree.OnPathChange := @FsTreePathChange;
   FFsTree.Name := 'FsTree';
 
-  FArcNavTree := TTyTreeView.Create(Self);
+  FArcNavTree := TWorkspaceTree.Create(Self);
   FArcNavTree.Parent := FSidePanel;
   FArcNavTree.Align := alClient;
   { Same flush layout as the sidebar tree. }
   FArcNavTree.Visible := False;
+  FArcNavTree.Indent := 19;
   FArcNavTree.ShowButtons := True;
-  FArcNavTree.ShowTreeLines := False;
+  FArcNavTree.ShowTreeLines := True;
   FArcNavTree.ShowRoot := False;
   FArcNavTree.HideSelection := False;
   FArcNavTree.Images := FIconImages;
   { The archive tree is single-select: TyControls announces the move through
     OnChange, not OnSelectionChanged (see tzip.ui.arctree). Binding the wrong one
     made every click on a folder row silent. }
-  TzBindTreeMoved(FArcNavTree, @ArcNavNodeMoved);
+  TzBindTreeMoved(FArcNavTree, @ArcNavNodeMoved, @ArcTreeExpanded);
   { Without this the tree had an image list but no image provider, so every
     archive folder row painted text with a blank 16px slot in front of it. }
   FArcNavTree.OnGetImageIndex := @ArcNavGetImage;
@@ -1470,7 +1665,7 @@ begin
   FSplitter := TTySplitter.Create(Self);
   FSplitter.Parent := Self;
   FSplitter.Left := 1000;
-  FSplitter.Width := 5;
+  FSplitter.Width := 3;
   FSplitter.MinSize := 180;
   FSplitter.Align := alLeft;
   FSplitter.Name := 'Splitter';
@@ -1478,7 +1673,7 @@ begin
   FSplitter.OnMouseUp := @SideSplitterReleased;
 
   FContent := TTyPanel.Create(Self);
-  FContent.Parent := Self;
+  FContent.Parent := FWorkspace;
   FContent.Align := alClient;
   FContent.Caption := '';
 
@@ -1489,7 +1684,9 @@ begin
     because their step has not moved yet. }
   FPreviewPanel := TPreviewPane.Create(Self);
   FPreviewPanel.Parent := FContent;
-  FPreviewBar := FPreviewPanel.Bar;
+  FPreviewPanel.ExpandButton.OnClick := @ExpandPreview;
+  FPreviewPanel.ExtractButton.OnClick := @ExtractClick;
+  FThumbnailIndex := -1;
 
   FPreviewTimer := TTimer.Create(Self);
   FPreviewTimer.Interval := 30;
@@ -1506,7 +1703,7 @@ begin
   FPreviewSplitter := TTySplitter.Create(Self);
   FPreviewSplitter.Parent := FContent;
   FPreviewSplitter.Align := alRight;
-  FPreviewSplitter.Width := 5;
+  FPreviewSplitter.Width := 3;
   FPreviewSplitter.MinSize := 200;
   FPreviewSplitter.Name := 'PreviewSplitter';
   FPreviewSplitter.OnMoved := @PreviewSplitterMoved;
@@ -1584,6 +1781,19 @@ begin
   FArcList.OnContextPopup := @ArcListContextPopup;
   FArcList.Name := 'ArcList';
   SetupArchiveColumns;
+  FFsList.RowHeight := 46;
+  FArcList.RowHeight := 46;
+  FFsList.Header.Height := 39;
+  FArcList.Header.Height := 39;
+  ColumnsClick(nil);
+  ViewClick(FListBtn);
+  FWelcome := TWelcomePane.Create(Self, FTitleBar, FRecentArchives, @OpenClick, @NewClick,
+    @StartupBrowseFolderClick, @BatchClick, @RecentArchiveActivate);
+  FWelcome.Parent := FContent;
+  FWelcome.Align := alClient;
+  FPathPanel.OnResize := @LayoutWorkspace;
+  FArcList.OnResize := @LayoutWorkspace;
+  FTitleBar.OnResize := @LayoutWorkspace;
 
   { Last child of the content area: it has to paint over both listings. }
   CreateOverlay;
@@ -1607,58 +1817,6 @@ begin
   Caption := rsAppName;
   FStatus.SimpleText := rsReady;
   FFilterEdit.Text := '';
-  FStartupHint := TTyLabel.Create(Self);
-  FStartupHint.Parent := FContent;
-  FStartupHint.Caption := rsStartupHint;
-  { Fixed bounds + centred text: an AutoSize label measures itself only after it
-    has been shown once, which left the first paint with a zero-width label. }
-  FStartupHint.AutoSize := False;
-  FStartupHint.Width := 480;
-  FStartupHint.Height := 24;
-  FStartupHint.Alignment := taCenter;
-  FStartupHint.StyleOverride := 'font-size: 15px; color: var(--muted);';
-  FStartupHint.Visible := False;
-  FStartupHint.Name := 'StartupHint';
-
-  FStartupBrowseFiles := TTyButton.Create(Self);
-  FStartupBrowseFiles.Parent := FContent;
-  FStartupBrowseFiles.Caption := rsStartupBrowseFiles;
-  FStartupBrowseFiles.AutoSize := False;
-  FStartupBrowseFiles.Width := 132;
-  FStartupBrowseFiles.Height := 32;
-  FStartupBrowseFiles.StyleClass := 'primary';
-  FStartupBrowseFiles.OnClick := @StartupBrowseFilesClick;
-  FStartupBrowseFiles.Visible := False;
-  FStartupBrowseFiles.Name := 'StartupBrowseFiles';
-
-  FStartupBrowseFolder := TTyButton.Create(Self);
-  FStartupBrowseFolder.Parent := FContent;
-  FStartupBrowseFolder.Caption := rsStartupBrowseFolder;
-  FStartupBrowseFolder.AutoSize := False;
-  FStartupBrowseFolder.Width := 132;
-  FStartupBrowseFolder.Height := 32;
-  FStartupBrowseFolder.OnClick := @StartupBrowseFolderClick;
-  FStartupBrowseFolder.Visible := False;
-  FStartupBrowseFolder.Name := 'StartupBrowseFolder';
-
-  FRecentTitle := TTyLabel.Create(Self);
-  FRecentTitle.Parent := FContent;
-  FRecentTitle.Caption := rsRecentArchives;
-  FRecentTitle.AutoSize := False;
-  FRecentTitle.Width := 480;
-  FRecentTitle.Height := 18;
-  FRecentTitle.Alignment := taLeftJustify;
-  FRecentTitle.StyleOverride := 'font-size: 13px; color: var(--muted);';
-  FRecentTitle.Visible := False;
-  FRecentTitle.Name := 'RecentTitle';
-
-  FRecentList := TTyListBox.Create(Self);
-  FRecentList.Parent := FContent;
-  FRecentList.Width := 480;
-  FRecentList.Height := 120;
-  FRecentList.Visible := False;
-  FRecentList.OnDblClick := @RecentArchiveActivate;
-  FRecentList.Name := 'RecentList';
   { Nothing lists itself before a navigation decides what to show.  The shell
     list loads the process's working directory as soon as it is shown, which is
     what flashed a folder view before the requested archive (or the home view)
@@ -1667,55 +1825,10 @@ begin
   FArcList.Visible := False;
 end;
 
-procedure TMainForm.CreateToolButton(var ABtn: TTyGlyphButton; const ACaption,
-  AGlyph: string; AWidth: Integer; AOnClick: TNotifyEvent);
-begin
-  ABtn := TTyGlyphButton.Create(Self);
-  ABtn.Parent := FToolBar;
-  ABtn.Caption := ACaption;
-  ABtn.IconFont := TyLucideFont;
-  ABtn.GlyphName := AGlyph;
-  ABtn.GlyphSize := 20;
-  ABtn.GlyphLayout := glTop;
-  ABtn.ShowCaption := True;
-  ABtn.AutoSize := False;
-  ABtn.Width := AWidth;
-  ABtn.Height := 48;
-  ABtn.Top := 6;
-  ABtn.Anchors := [akLeft, akTop];
-  { Ghost: transparent at rest, chrome only on hover/press. TTyToolBar with
-    Flat=True is supposed to stamp this on its children, but the stamping runs
-    from AlignControls and is skipped whenever a button is laid out by another
-    path, which left the toolbar looking like a row of push buttons. The bar
-    only fills an EMPTY StyleClass, so setting it here is stable across realigns
-    and still lets a theme change the look through TyButton.ghost. }
-  ABtn.StyleClass := 'ghost';
-  ABtn.OnClick := AOnClick;
-  SetLength(FToolButtons, Length(FToolButtons) + 1);
-  FToolButtons[High(FToolButtons)] := ABtn;
-end;
-
 procedure TMainForm.CreatePathButton(var ABtn: TTyGlyphButton; const AHint,
   AGlyph: string; AOnClick: TNotifyEvent);
 begin
-  ABtn := TTyGlyphButton.Create(Self);
-  ABtn.Parent := FPathPanel;
-  ABtn.Caption := '';
-  ABtn.Hint := AHint;
-  ABtn.ShowHint := True;
-  ABtn.IconFont := TyLucideFont;
-  ABtn.GlyphName := AGlyph;
-  ABtn.GlyphSize := 16;
-  ABtn.ShowCaption := False;
-  ABtn.AutoSize := False;
-  ABtn.Width := 30;
-  ABtn.Height := 28;
-  { Ghost, like the toolbar's buttons: transparent at rest, chrome only on
-    hover/press. Back/forward/up are navigation, not commands, and a row of filled
-    push buttons next to a breadcrumb reads as a toolbar of its own. }
-  ABtn.StyleClass := 'ghost';
-  ABtn.Anchors := [akLeft, akTop];
-  ABtn.OnClick := AOnClick;
+  ABtn := WorkspaceButton(Self, FPathPanel, '', AGlyph, AHint, AOnClick);
 end;
 
 procedure TMainForm.SetupArchiveColumns;
@@ -1731,10 +1844,10 @@ procedure TMainForm.SetupArchiveColumns;
 begin
   AddCol(rsColName, 280, taLeftJustify);
   AddCol(rsColType, 80, taLeftJustify);
-  AddCol(rsColSize, 96, taRightJustify);
-  AddCol(rsColPacked, 96, taRightJustify);
+  AddCol(rsColSize, 112, taLeftJustify);
+  AddCol(rsColPacked, 124, taLeftJustify);
   AddCol(rsColRatio, 64, taRightJustify);
-  AddCol(rsColModified, 132, taLeftJustify);
+  AddCol(rsColModified, 192, taLeftJustify);
   AddCol(rsColCreated, 132, taLeftJustify);
   AddCol(rsColAccessed, 132, taLeftJustify);
   AddCol(rsColAttributes, 110, taLeftJustify);
@@ -1810,7 +1923,9 @@ var
     { A base glyph costs about a second of NSWorkspace per start. It is a FIXED
       image, so it is kept on disk exactly like a suffix icon and re-read in
       milliseconds; only the first run after install pays for the lookup. }
-    if FIconCache <> nil then
+    if (AName = 'archive') and FileExists(ArtworkPath('archive.png')) then
+      B := TBGRABitmap.Create(ArtworkPath('archive.png'))
+    else if FIconCache <> nil then
       try
         if FileExists(FIconCache.PathFor('base_' + AName)) then
           B := TBGRABitmap.Create(FIconCache.PathFor('base_' + AName));
@@ -1862,9 +1977,8 @@ begin
   FIconCollection := TTyImageCollection.Create(Self);
   FIconImages := TTyVirtualImageList.Create(Self);
   FIconImages.Collection := FIconCollection;
-  { 16px is the ShellTreeView slot size; using it for the list as well keeps the
-    left tree and the right list pixel-identical instead of two separate icon sets. }
-  FIconImages.DefaultSize := 16;
+  { Match the archive tree image slot. The list sets its own view sizes. }
+  FIconImages.DefaultSize := 19;
   { The ShellTreeView's built-in glyph table is folder=0, drive=1, file=2. Keep
     exactly that order, then append the archive glyph used by the right list. }
   { The base glyphs the ShellTreeView's fixed indices expect (folder=0, drive=1,
@@ -3036,6 +3150,11 @@ begin
   UpdateStatus;
   RefreshActions;
   Caption := rsAppName;
+  FHeading.Caption := ExtractFileName(FFsPath);
+  if FHeading.Caption = '' then FHeading.Caption := PathDelim;
+  FTreeCaption.Caption := rsDiskTree;
+  FTreeToggle.Visible := False;
+  LayoutWorkspace(nil);
 end;
 
 procedure TMainForm.FsSelectItem(Sender: TObject; AIndex: Integer; ASelected: Boolean);
@@ -3055,10 +3174,34 @@ begin
   end;
   if FPreviewPanel <> nil then
   begin
+    FPreviewPanel.ClearDetails;
     FPreviewPanel.ClearText;
     FPreviewPanel.ClearImage;
   end;
   ShowPreviewHint(rsPreviewNoSelection);
+end;
+
+function TMainForm.PreviewSelectionRow: Integer;
+var
+  I: Integer;
+begin
+  { Cmd-click can leave keyboard focus on a deselected row. }
+  Result := FArcList.ItemIndex;
+  if (Result > 0) and (Result <= High(FListing)) and FArcList.Selected[Result] then Exit;
+  for I := 1 to High(FListing) do
+    if FArcList.Selected[I] then Exit(I);
+  Result := -1;
+end;
+
+procedure TMainForm.ShowArchiveSummary;
+begin
+  if (FCtx = nil) or not FPreviewPanel.Visible or (FMode <> nkArchive) then Exit;
+  CancelPreviewRequest;
+  ClearPreview;
+  { The cached listing totals only describe the whole archive at the unfiltered root. }
+  if (FInnerPath = '') and (FFilter = '') and not SearchActive then
+    FPreviewPanel.ShowArchive(FCtx.DisplayName, FCtx.FormatName, FListTotalBytes,
+      FListPackedBytes, Length(FCtx.Entries), FCtx.HasEncrypted);
 end;
 
 procedure TMainForm.ShowPreviewHint(const AText: string);
@@ -3251,13 +3394,14 @@ begin
   FRetiring.Clear;
 end;
 
-{ Adopt a decoded bitmap as the new source and show it fitted. }
 { Polled by the preview timer: takes a finished decode and shows it, but only if
   it still belongs to the file currently selected. }
 
 procedure TMainForm.PollImageLoad;
 var
-  B: TBGRABitmap;
+  B, Thumb, SmallImage: TBGRABitmap;
+  Zoom: Double;
+  Row: Integer;
   Failed, TooLarge: Boolean;
   Err: string;
   Gen: Integer;
@@ -3283,6 +3427,30 @@ begin
   begin
     ShowPreviewHint(Format(rsPreviewNoPreviewFmt, [FImageLoadName]));
     Exit;
+  end;
+  { Reuse the completed preview. One replaceable, memory-only image slot
+    avoids decoding every archive member when switching to icon view. }
+  Row := -1;
+  if FMode = nkArchive then Row := PreviewSelectionRow;
+  if Row > 0 then
+  begin
+    Thumb := TBGRABitmap.Create(96, 96, BGRAPixelTransparent);
+    try
+      Zoom := 96.0 / Max(B.Width, B.Height);
+      SmallImage := B.Resample(Max(1, Round(B.Width * Zoom)), Max(1, Round(B.Height * Zoom))) as TBGRABitmap;
+      try
+        Thumb.PutImage((96 - SmallImage.Width) div 2, (96 - SmallImage.Height) div 2,
+          SmallImage, dmDrawWithTransparency);
+      finally
+        SmallImage.Free;
+      end;
+      FIconCollection.AddBitmap('preview:current', Thumb);
+      if FThumbnailIndex < 0 then FThumbnailIndex := FIconImages.Names.Add('preview:current');
+      FThumbnailPath := FListing[Row].FullPath;
+      FArcList.Invalidate;
+    finally
+      Thumb.Free;
+    end;
   end;
   FPreviewPanel.ShowImage(B, FImageLoadName);
 end;
@@ -3677,7 +3845,6 @@ begin
   if (ANameCodepage = 0) and (not AIsNested) and
      ((FCtx = nil) or not SameText(FCtx.SourcePath, APath)) then
     FNameEncodingOverride := '';
-  HideStartupHint;
   if FJob <> nil then
   begin
     { Another archive operation is already talking to 7-Zip.  Refuse instead of
@@ -3926,6 +4093,21 @@ begin
     AImageIndex := IconIndexFor('', True, False);
 end;
 
+procedure TMainForm.ToggleArchiveFolders(Sender: TObject);
+var
+  Root: PTyTreeNode;
+begin
+  Root := FArcNavTree.Items[0].Node;
+  FArcNavTree.Expanded[Root] := not FArcNavTree.Expanded[Root];
+end;
+
+procedure TMainForm.ArcTreeExpanded(Sender: TTyCustomTreeView; ANode: PTyTreeNode);
+begin
+  if (Sender.Items.Count = 0) or (ANode <> Sender.Items[0].Node) then Exit;
+  if Sender.Expanded[ANode] then FTreeToggle.GlyphName := TyIconChevronDown
+  else FTreeToggle.GlyphName := TyIconChevronRight;
+end;
+
 procedure TMainForm.ArcNavNodeMoved(Sender: TTyCustomTreeView;
   ANode: PTyTreeNode);
 var
@@ -3955,6 +4137,7 @@ begin
     PushBack;
   if FPreviewPanel <> nil then CancelPreviewRequest;
   FMode := nkArchive;
+  if FCtx <> ACtx then FThumbnailPath := '';
   FCtx := ACtx;
   FInnerPath := TzNormalizeArcPath(AInner);
   if FPreviewPanel <> nil then ClearPreview;
@@ -4008,6 +4191,7 @@ begin
   SetLength(FListing, 1);
   InitParentListingItem(FListing[0]);
   FListTotalBytes := 0;
+  FListPackedBytes := 0;
   FListTotalFiles := 0;
   if FArcList <> nil then
   begin
@@ -4047,13 +4231,15 @@ begin
   { Cache the totals: UpdateStatus runs on every selection change and must not
     walk a 200k-row listing each time. }
   Total := 0;
+  FListPackedBytes := 0;
   FListTotalFiles := 0;
   for I := 1 to High(FListing) do
-    if not FListing[I].IsDir then
-    begin
-      Inc(Total, FListing[I].Size);
-      Inc(FListTotalFiles);
-    end;
+  begin
+    if not FListing[I].IsDir then Inc(FListTotalFiles);
+    if FListing[I].IsDir and SearchActive then Continue;
+    Inc(Total, FListing[I].Size);
+    Inc(FListPackedBytes, FListing[I].PackedSize);
+  end;
   FListTotalBytes := Total;
 
   if FArcList <> nil then
@@ -4069,6 +4255,7 @@ begin
           Break;
         end;
     FArcList.Invalidate;
+    if FArcList.ItemIndex <= 0 then ShowArchiveSummary;
   end;
   SyncArchiveTreeSelection;
   UpdateStatus;
@@ -4147,8 +4334,13 @@ begin
   UpdateStatus;
   RefreshActions;
   Caption := Format(rsStatusArchiveSuffixFmt, [rsAppName, FCtx.DisplayName, FCtx.FormatName]);
-  if FTitleBar <> nil then
-    FTitleBar.Caption := FCtx.DisplayName;
+  FHeading.Caption := FCtx.DisplayName;
+  if FCtx.IsNested or not FCtx.CanUpdate then
+    FHeading.Caption := FHeading.Caption + '  ·  ' + rsReadOnly;
+  FTreeCaption.Caption := rsArchiveTree;
+  FTreeToggle.Visible := FArcNavTree.Items.Count > 1;
+  if FTreeToggle.Visible then ArcTreeExpanded(FArcNavTree, FArcNavTree.Items[0].Node);
+  LayoutWorkspace(nil);
 end;
 
 procedure TMainForm.UpdateBreadcrumbArchive;
@@ -4375,6 +4567,8 @@ begin
   Result := -1;
   if (AIndex < 0) or (AIndex > High(FListing)) then Exit;
   It := FListing[AIndex];
+  if (FThumbnailPath <> '') and (FThumbnailPath = It.FullPath) then
+    Exit(FThumbnailIndex);
   if It.IsParent then
     Result := IconIndexFor('', True, False)
   else
@@ -4718,6 +4912,7 @@ var
   Names: TStringArray;
   Roots: TDragOutRoots;
   Requests: TDragOutRequests;
+  Places: TDragPlaces;
   I: Integer;
 begin
   {$IFDEF DARWIN}
@@ -4734,9 +4929,30 @@ begin
     Requests[I].Root := Roots[I];
     Requests[I].NameCodepage := FCtx.NameCodepage;
   end;
-  TzStartArchiveDragOut(NSView(FArcList.Handle), NSApp.currentEvent, Requests);
+  Places := Default(TDragPlaces);
+  if FSidePanel.Visible then
+    for I := Low(Places) to High(Places) do
+      Places[I] := Pointer(FPlaces[I].Handle);
+  TzStartArchiveDragOut(NSView(FArcList.Handle), NSApp.currentEvent, Requests,
+    Places, @PlaceDropped);
   {$ENDIF}
 end;
+
+procedure TMainForm.PlaceDropped(AIndex: Integer);
+begin
+  { Leave AppKit's dragging loop before opening a modal dialog. }
+  Application.QueueAsyncCall(@ExtractAtPlace, AIndex);
+end;
+
+procedure TMainForm.ExtractAtPlace(AIndex: PtrInt);
+var
+  Dirs: TStringArray;
+begin
+  if (FMode <> nkArchive) or (SelectedArchiveRows = 0) then Exit;
+  Dirs := QuickDestinations;
+  DoExtract(False, Dirs[AIndex]);
+end;
+
 procedure TMainForm.ArcSelectionChanged(Sender: TObject; AIndex: Integer;
   ASelected: Boolean);
 
@@ -4746,13 +4962,20 @@ begin
   UpdateStatus;
   RefreshActions;
   if (not FReady) or (FCtx = nil) then Exit;
-  Row := FArcList.ItemIndex;
-  if (Row < 0) or (Row > High(FListing)) then
+  if not FPreviewPanel.Visible then Exit;
+  Row := PreviewSelectionRow;
+  if Row < 0 then
   begin
-    ClearPreview;
+    ShowArchiveSummary;
     Exit;
   end;
   PreviewArchiveItem(FListing[Row]);
+  if not FListing[Row].IsParent then
+  begin
+    if FListing[Row].IsDir then ShowPreviewHint(rsTypeFolder);
+    FPreviewPanel.ShowDetails(FListing[Row], ArcCellText(Row, Ord(ascModified)),
+      ArcCellText(Row, Ord(ascCRC)));
+  end;
 end;
 
 procedure TMainForm.ArcKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -4985,7 +5208,7 @@ procedure TMainForm.CreateOverlay;
     Result.Width := 180;
     Result.Height := 18;
     Result.Caption := '';
-    Result.StyleOverride := 'color: var(--muted);';
+    Result.StyleOverride := 'font-size: 10px; color: var(--muted);';
     Result.Name := AName;
   end;
 
@@ -5028,7 +5251,7 @@ begin
   FOverlayTitle.Width := 400;
   FOverlayTitle.Height := 22;
   FOverlayTitle.Caption := '';
-  FOverlayTitle.StyleOverride := 'font-weight: bold;';
+  FOverlayTitle.StyleOverride := 'font-size: 12px; font-weight: 600;';
   FOverlayTitle.Name := 'BusyOverlayTitle';
 
   FOverlayDetail := TTyLabel.Create(Self);
@@ -5057,7 +5280,7 @@ begin
   FOverlayCurrent.Width := 400;
   FOverlayCurrent.Height := 18;
   FOverlayCurrent.Caption := '';
-  FOverlayCurrent.StyleOverride := 'color: var(--muted);';
+  FOverlayCurrent.StyleOverride := 'font-size: 10px; color: var(--muted);';
   FOverlayCurrent.Name := 'BusyOverlayCurrent';
 
   FOverlayBar := TTyProgressBar.Create(Self);
@@ -5087,9 +5310,9 @@ begin
   FOverlayCancel.Parent := FOverlayCard;
   FOverlayCancel.Caption := rsDlgCancel;
   FOverlayCancel.Left := 280;
-  FOverlayCancel.Top := 170;
-  FOverlayCancel.Width := 80;
-  FOverlayCancel.Height := 28;
+  FOverlayCancel.Top := 182;
+  FOverlayCancel.Width := 92;
+  FOverlayCancel.Height := 34;
   FOverlayCancel.Visible := False;
   FOverlayCancel.OnClick := @OverlayCancelClick;
   FOverlayCancel.Name := 'BusyOverlayCancel';
@@ -5098,9 +5321,9 @@ begin
   FOverlayPause.Parent := FOverlayCard;
   FOverlayPause.Caption := rsDlgPause;
   FOverlayPause.Left := 190;
-  FOverlayPause.Top := 170;
-  FOverlayPause.Width := 80;
-  FOverlayPause.Height := 28;
+  FOverlayPause.Top := 182;
+  FOverlayPause.Width := 92;
+  FOverlayPause.Height := 34;
   FOverlayPause.Visible := False;
   FOverlayPause.OnClick := @OverlayPauseClick;
   FOverlayPause.Name := 'BusyOverlayPause';
@@ -5119,7 +5342,7 @@ end;
 procedure TMainForm.LayoutOverlay;
 const
   CardW = 440;
-  CardH = 214;
+  CardH = 236;
 var
   X, Y: Integer;
 begin
@@ -5143,9 +5366,21 @@ begin
 end;
 
 procedure TMainForm.ContentResize(Sender: TObject);
+const
+  ListMinWidth = 290;
+var
+  Available: Integer;
 begin
   if FOverlayShown then LayoutOverlay;
-  if (FStartupHint <> nil) and FStartupHint.Visible then LayoutStartupHint;
+  { Keep a usable list next to a saved wide preview. Hidden controls can report
+    a provisional width before LCL has aligned the parent. }
+  Available := FContent.ClientWidth - ListMinWidth;
+  if FPreviewPanel.Visible and (Available >= PreviewWidthMin) then
+  begin
+    if FPreviewPanel.Expanded then FPreviewPanel.Width := Available
+    else FPreviewPanel.Width := Min(FSettings.PreviewWidth, Available);
+  end;
+  LayoutWorkspace(nil);
 end;
 
 procedure TMainForm.FilterTimerTick(Sender: TObject);
@@ -5691,6 +5926,7 @@ begin
       started a stale archive and the batch summary counted the wrong run. }
     if Purpose in [jpBatchExtract, jpBatchTest] then
       FJobs.NoteResult(Job.DisplayName, TZ7Z_E_CANCEL, '');
+    if FStartupPhase and (Purpose in [jpOpenBrowse, jpOpenInner]) then ShowStartupHint;
     Job.Free;
     ClearQueuedJobs;
     if FJobs.QueuedCount = 0 then FinishBatch;
@@ -6012,10 +6248,9 @@ begin
       else
         ShowError(rsErrCannotOpenArchive + LineEnding + AError);
     end;
-    { A launch that skipped the folder view has nothing to show when the archive
-      cannot be opened: land on home instead of an empty window. }
-    if (FFsList <> nil) and (FFsList.Directory = '') then
-      NavigateFs(GetUserDir);
+    { A direct launch with an unreadable archive skipped the folder view. }
+    if FStartupPhase then ShowStartupHint
+    else if (FFsList <> nil) and (FFsList.Directory = '') then NavigateFs(GetUserDir);
     Exit;
   end;
   Ctx := AJob.Ctx;
@@ -6153,7 +6388,7 @@ begin
   begin
     FStatus.SimpleText := Format(rsInfoTestDoneFmt, [Length(AJob.Indices)]);
     FCompletionMsgSet := True;
-    TyMessageDlg(FStatus.SimpleText, mtInformation, [mbOK]);
+    TzMessageDlg(FStatus.SimpleText, mtInformation, [mbOK]);
   end
   else if AResult = TZ7Z_E_CANCEL then
   begin
@@ -6303,8 +6538,9 @@ begin
     N := Length(FListing) - 1;
     if N < 0 then N := 0;
     Sel := SelectedArchiveRows;
-    FStatus.SimpleText := Format(rsStatusArchiveFmt,
-      [FCtx.FormatName, N, Sel, TzFormatSize(FListTotalBytes), FCtx.DisplayName]);
+    FStatus.SimpleText := Format(rsStatusSelectionFmt, [N, Sel]);
+    FTotals.Caption := Format(rsStatusSizeFmt,
+      [TzFormatSize(FListTotalBytes), TzFormatSize(FListPackedBytes)]);
     if FCtx.HasEncrypted then
       FStatus.SimpleText := FStatus.SimpleText + '  ·  ' + rsStatusEncrypted;
   end
@@ -6312,6 +6548,7 @@ begin
   begin
     N := Length(FFsList.Entries);
     Sel := FFsList.DataSelCount;
+    FTotals.Caption := '';
     FStatus.SimpleText := Format(rsStatusItemsFmt, [N, Sel, FFsPath]);
   end;
   RefreshActions;
@@ -6335,14 +6572,11 @@ begin
     HasArc := False;
     CanEdit := False;
   end;
-  { Creating an archive works from the filesystem view only: inside an archive
-    there is no folder to create it in and no selection that means disk files.
-    The action itself says so; the button shows it instead of failing on click. }
-  if FNewBtn <> nil then FNewBtn.Enabled := (FMode <> nkArchive) and (FJob = nil)
-    and (FFsList <> nil) and (FFsList.DataSelCount > 0);
+  FNewBtn.Enabled := FJob = nil;
   if FExtractBtn <> nil then FExtractBtn.Enabled := HasArc;
   if FTestBtn <> nil then FTestBtn.Enabled := HasArc;
-  if FInfoBtn <> nil then FInfoBtn.Enabled := HasArc;
+  FExtractMenuBtn.Enabled := HasArc;
+  FPreviewPanel.ExtractButton.Enabled := HasArc;
   { Convert only makes sense for an open archive that is not nested: a nested one
     has no file of its own to write to. }
   if FConvertBtn <> nil then
@@ -6390,7 +6624,7 @@ end;
 
 procedure TMainForm.ShowError(const AMsg: string);
 begin
-  TyMessageDlg(AMsg, mtError, [mbOK]);
+  TzMessageDlg(AMsg, mtError, [mbOK]);
 end;
 
 procedure TMainForm.OpenPathExternally(const APath: string);
@@ -6482,7 +6716,18 @@ begin
     inside the filter box, and Escape left the archive out of the path editor
     before PathEditKeyDown could see it. }
   if not NavigationShortcutAllowed(FocusedControlKind) then Exit;
-  if (Key = VK_ESCAPE) and (FMode = nkArchive) and (Shift = []) then
+  if (Key = VK_ESCAPE) and FPreviewPanel.Expanded then
+  begin
+    ExpandPreview(nil);
+    Key := 0;
+  end
+  else if (Key = VK_SPACE) and (Shift = []) and (FArcList.Focused or FFsList.Focused) then
+  begin
+    if not FSettings.ShowPreview then MenuPreviewClick(nil);
+    ExpandPreview(nil);
+    Key := 0;
+  end
+  else if (Key = VK_ESCAPE) and (FMode = nkArchive) and (Shift = []) then
   begin
     NavigateFs(FCtx.OpenedFromFs);
     Key := 0;
@@ -6602,9 +6847,9 @@ begin
   FPendingBatchHadFailures := False;
   if Msg = '' then Exit;
   if Failed then
-    TyMessageDlg(Msg, mtWarning, [mbOK])
+    TzMessageDlg(Msg, mtWarning, [mbOK])
   else
-    TyMessageDlg(Msg, mtInformation, [mbOK]);
+    TzMessageDlg(Msg, mtInformation, [mbOK]);
 end;
 
 procedure TMainForm.OpenOne(const APath: string);
@@ -6764,20 +7009,28 @@ end;
 procedure TMainForm.NewClick(Sender: TObject);
 var
   P: TStringList;
+  D: TZipOpenDialog;
 begin
-  if FMode = nkArchive then
-  begin
-    ShowError(rsErrArchiveOnlyInFiles);
-    Exit;
-  end;
-  P := SelectedFsPaths;
+  if FJob <> nil then Exit;
+  if (FMode = nkFiles) and not FStartupPhase then P := SelectedFsPaths
+  else P := TStringList.Create;
   try
     if P.Count = 0 then
     begin
-      ShowError(rsErrSelectFilesFirst);
-      Exit;
+      D := TZipOpenDialog.Create(Self);
+      try
+        D.Title := rsChooseSources;
+        D.Options := [ofAllowMultiSelect, ofFileMustExist];
+        D.Filter := rsAllFilesFilter;
+        D.InitialDir := FFsPath;
+        if D.InitialDir = '' then D.InitialDir := GetUserDir;
+        if not D.Execute then Exit;
+        P.Assign(D.Files);
+      finally
+        D.Free;
+      end;
     end;
-    DoCreateFromPaths(P);
+    if P.Count > 0 then DoCreateFromPaths(P);
   finally
     P.Free;
   end;
@@ -7038,6 +7291,8 @@ end;
 
 procedure TMainForm.StartExtractFrom(AArchives: TStrings);
 var
+  Info: TExtractDialogInfo;
+  Partial: Boolean;
   Dest, NewDest: string;
   O: TExtractOptions;
   Mode: TBatchMode;
@@ -7050,8 +7305,11 @@ begin
     Exit;
   end;
   Dest := ExtractFallbackDir(AArchives[0]);
-  if not ShowExtractDialog(Self, AArchives.Count, Dest, False, False, O) then
-    Exit;
+  Info := Default(TExtractDialogInfo);
+  Info.Count := AArchives.Count;
+  Info.DefaultDest := Dest;
+  Info.OpenAfter := FSettings.OpenAfterExtract;
+  if not ShowExtractDialog(Self, Info, O, Partial) then Exit;
   NewDest := O.Destination;
   if NewDest = '' then NewDest := Dest;
   if NewDest = '' then Exit;
@@ -7060,7 +7318,7 @@ begin
     folder and silently overwrite. }
   ForceDirectories(NewDest);
   FBatchDest := IncludeTrailingPathDelimiter(NewDest);
-  FBatchOpenAfter := O.OpenAfter or FSettings.OpenAfterExtract;
+  FBatchOpenAfter := O.OpenAfter;
   FBatchDeleteAfter := O.DeleteArchiveAfter;
   if O.SmartExtract then
     Mode := bmSmart
@@ -7120,7 +7378,7 @@ end;
 function TMainForm.ConfirmReplaceTarget(const APath: string): Boolean;
 begin
   Result := (APath = '') or (not FileExists(APath)) or
-    (TyMessageDlg(Format(rsErrReplaceFmt, [ExtractFileName(APath)]),
+    (TzMessageDlg(Format(rsErrReplaceFmt, [ExtractFileName(APath)]),
       mtConfirmation, [mbYes, mbNo]) = mrYes);
 end;
 
@@ -7174,10 +7432,10 @@ end;
 
 procedure TMainForm.OpenClick(Sender: TObject);
 var
-  D: TTyOpenDialog;
+  D: TZipOpenDialog;
   C: TArchiveContext;
 begin
-  D := TTyOpenDialog.Create(Self);
+  D := TZipOpenDialog.Create(Self);
   try
     D.Title := rsOpenArchiveTitle;
     D.Filter := rsArchiveFilter;
@@ -7271,36 +7529,46 @@ begin
   end;
 end;
 
-procedure TMainForm.DoExtract(AExtractAll: Boolean);
+procedure TMainForm.DoExtract(AExtractAll: Boolean; const AInitialDest: string);
 var
-  Indices, Filtered: TLongWordArray;
+  Info: TExtractDialogInfo;
+  Indices, AllIndices, Filtered: TLongWordArray;
   Entries: TExtractEntryArray;
   Keep: TExtractEntryKeep;
   Plan: TSmartPlan;
   O: TExtractOptions;
   Dest: string;
   Partial: Boolean;
-  Cnt, I, N, Collisions: Integer;
+  I, N, Collisions: Integer;
   J: TZJob;
 begin
-  if (FCtx = nil) or (FMode <> nkArchive) then Exit;
-  if FJob <> nil then Exit;
-  Partial := False;
-  if AExtractAll then
-    Indices := TzAllIndices(FCtx)
+  if (FCtx = nil) or (FMode <> nkArchive) or (FJob <> nil) then Exit;
+  AllIndices := TzAllIndices(FCtx);
+  if Length(AllIndices) = 0 then Exit;
+  Info := Default(TExtractDialogInfo);
+  Info.ArchiveName := FCtx.DisplayName;
+  Info.DefaultDest := ExtractFallbackDir(FCtx.OriginalPath);
+  Info.InitialDest := AInitialDest;
+  Info.OpenAfter := FSettings.OpenAfterExtract;
+  Info.NeedsPassword := FCtx.HasEncrypted;
+  Info.Count := Length(AllIndices);
+  Info.TotalBytes := FCtx.TotalSize;
+  Info.Entries := ExtractEntryList(AllIndices);
+  Indices := nil;
+  if not AExtractAll then Indices := SelectedArchiveIndices(False);
+  if TzIsPartialExtraction(AExtractAll, Length(Indices)) then
+  begin
+    Info.SelectionCount := Length(Indices);
+    for I := 0 to High(Indices) do
+      Inc(Info.SelectedBytes, FCtx.Entries[Indices[I]].Size);
+  end;
+  if not ShowExtractDialog(Self, Info, O, Partial) then Exit;
+  if Partial then Entries := ExtractEntryList(Indices)
   else
   begin
-    Indices := SelectedArchiveIndices(False);
-    { A selection, not just the visible rows, is what makes this partial. }
-    Partial := TzIsPartialExtraction(AExtractAll, Length(Indices));
-    if not Partial then
-      Indices := TzAllIndices(FCtx);
+    Indices := AllIndices;
+    Entries := Info.Entries;
   end;
-  if Length(Indices) = 0 then Exit;
-  Cnt := Length(Indices);
-
-  if not ShowExtractDialog(Self, Cnt, ExtractFallbackDir(FCtx.OriginalPath),
-    FCtx.HasEncrypted, Partial, O) then Exit;
 
   { A shortcut that named no folder means "next to the archive". }
   Dest := O.Destination;
@@ -7315,9 +7583,6 @@ begin
   if Dest = '' then Exit;
 
   if O.Password = '' then O.Password := FCtx.Password;
-  O.OpenAfter := O.OpenAfter or FSettings.OpenAfterExtract;
-
-  Entries := ExtractEntryList(Indices);
 
   if O.SmartExtract then
   begin
@@ -7419,7 +7684,7 @@ begin
   if FCtx.SourcePath <> FEditSession.ArchivePath then Exit;
   if not FileWasEdited(FEditSession, Reason) then Exit;
 
-  if TyMessageDlg(Format(rsConfirmWriteBackFmt, [FEditSession.EntryPath]),
+  if TzMessageDlg(Format(rsConfirmWriteBackFmt, [FEditSession.EntryPath]),
     mtConfirmation, [mbYes, mbNo]) = mrYes then
     WriteEditedEntryBack(FEditSession.EntryPath, FEditSession.TempPath);
   { Asked once per activation: a "no" must not bring the dialog back the next
@@ -7564,7 +7829,7 @@ begin
     Exit;
   end;
   if FileExists(Target) then
-    if TyMessageDlg(Format(rsErrReplaceFmt, [ExtractFileName(Target)]),
+    if TzMessageDlg(Format(rsErrReplaceFmt, [ExtractFileName(Target)]),
       mtConfirmation, [mbYes, mbNo]) <> mrYes then Exit;
   if S.FormatName = '' then
   begin
@@ -7808,16 +8073,16 @@ end;
 { "Add these files to the archive?" -- one confirmation before anything is written. }
 function TMainForm.ConfirmDropAdd(const AMsg: string): Boolean;
 begin
-  Result := TyMessageDlg(AMsg, mtConfirmation, [mbYes, mbNo], 0) = mrYes;
+  Result := TzMessageDlg(AMsg, mtConfirmation, [mbYes, mbNo]) = mrYes;
 end;
 
 { Both names already taken: replace them, or keep the archive's copies and add
   only the new files. Cancel aborts the whole drop. mrYes = replace, mrNo = skip. }
 function TMainForm.AskDropConflict(const AMsg: string): TModalResult;
 begin
-  { Three answers need three buttons; TyMessageDlg maps them back to the standard
+  { Three answers need three buttons; TzMessageDlg maps them back to the standard
     set so the caller can switch on mrYes/mrNo/mrCancel. }
-  Result := TyMessageDlg(AMsg, mtConfirmation, [mbYes, mbNo, mbCancel], 0);
+  Result := TzMessageDlg(AMsg, mtConfirmation, [mbYes, mbNo, mbCancel]);
 end;
 
 { Files dropped onto an OPEN archive are added to it -- that is what dropping onto
@@ -7913,7 +8178,7 @@ end;
 
 procedure TMainForm.DoAddFiles;
 var
-  D: TTyOpenDialog;
+  D: TZipOpenDialog;
   Paths: TStringList;
   S: TCreateSettings;
   I: Integer;
@@ -7922,7 +8187,7 @@ begin
   if (FCtx = nil) or (FMode <> nkArchive) then Exit;
   if not CheckArchiveWritable then Exit;
   if FJob <> nil then Exit;
-  D := TTyOpenDialog.Create(Self);
+  D := TZipOpenDialog.Create(Self);
   Paths := TStringList.Create;
   try
     D.Title := rsAddFilesTitle;
@@ -7958,7 +8223,7 @@ begin
   D := FFsPath;
   Paths := TStringList.Create;
   try
-    if not TySelectDirectory(rsAddFolderTitle, '', D) then Exit;
+    if not TzSelectDirectory(rsAddFolderTitle, D) then Exit;
     Paths.Add(D);
     StopPreview;
     FModifyMessage := rsStatusFolderAdded;
@@ -7988,7 +8253,7 @@ begin
     Exit;
   end;
   if FSettings.ConfirmDelete then
-    if TyMessageDlg(Format(rsConfirmDeleteFmt, [Length(Indices)]),
+    if TzMessageDlg(Format(rsConfirmDeleteFmt, [Length(Indices)]),
       mtConfirmation, [mbYes, mbNo]) <> mrYes then Exit;
   StopPreview;
   FModifyMessage := Format(rsStatusDeletedFmt, [Length(Indices)]);
@@ -8056,9 +8321,10 @@ end;
 
 procedure TMainForm.ApplySidebarVisibility;
 begin
-  if FSidePanel <> nil then FSidePanel.Visible := FSettings.ShowSidebar;
-  if FSplitter <> nil then FSplitter.Visible := FSettings.ShowSidebar;
+  if FSidePanel <> nil then FSidePanel.Visible := FSettings.ShowSidebar and not FStartupPhase;
+  if FSplitter <> nil then FSplitter.Visible := FSettings.ShowSidebar and not FStartupPhase;
   if FSidebarMenu <> nil then FSidebarMenu.Checked := FSettings.ShowSidebar;
+  LayoutWorkspace(nil);
 end;
 
 procedure TMainForm.SideSplitterMoved(Sender: TObject);
@@ -8081,6 +8347,7 @@ procedure TMainForm.PreviewSplitterMoved(Sender: TObject);
 begin
   if FPreviewPanel = nil then Exit;
   FSettings.PreviewWidth := FPreviewPanel.Width;
+  LayoutWorkspace(nil);
 end;
 
 procedure TMainForm.PreviewSplitterReleased(Sender: TObject;
@@ -8091,72 +8358,37 @@ begin
   SaveSettings;
 end;
 
-{ Neither splitter draws a themed background in every theme (the default theme
-  points TySplitter at the CHROME surface, while the default theme's panels use the
-  CARD surface). The pane divider sits inside the content card, so it read as a
-  white strip next to the sidebar's tinted one. Paint both from the panel surface
-  instead: same token, same result in every theme, for both dividers. }
-{ Flat, square containers. The content card, the sidebar and the preview pane are
-  panes of one window, not floating cards: a rounded corner on each of them (plus
-  the toolbar's) puts four curves into a layout made of straight edges, and at the
-  window's own corners the radius is clipped by the frame anyway. The toolbar is a
-  TTyToolBar, which has no radius rule of its own and inherits --radius. }
 procedure TMainForm.ApplyFlatContainers;
 const
-  { Squares off a container AND drops the frame the theme gives it. The two
-    entries: TyPanel and friends declare border-width from --input-border-width,
-    so removing only the radius left a 1 px line around every pane -- it showed up
-    along the preview pane's left and top edges as a stray rectangle. }
-  Flat = 'border-radius: 0px; border: none;';
-  { Rows are the busiest surface in this window, so they get a little more air
-    than the theme default: the icon starts 10 px in, and 6 px separates it from
-    the name. Both are per-control metrics (TyControls 3.0.4 tokens), so nothing
-    else in the program is affected. }
-  RowMetrics = '--listview-text-margin: 10px; --listview-icon-gap: 6px;';
-  TreeMetrics = '--treeview-margin: 10px; --treeview-icon-gap: 6px;';
-  { A sidebar is a step darker than the content it sits beside, the way every
-    macOS source list is: without that, three white panes with two 5 px seams
-    between them read as one plate cut in pieces rather than as a hierarchy. }
-  Sidebar = 'border-radius: 0px; background: var(--surface-chrome);';
-  { The preview pane has no divider of its own: the splitter beside it and the
-    preview bar are enough, and a line there doubled the 5 px gap. }
-  { Flush lists: the theme gives a list a border, a radius and 2 px of padding,
-    which drew a white frame around the rows and pulled them off the panes'
-    edges. The pane dividers above draw the only line this layout needs. }
-  Bled = 'border-radius: 0px; border: none; padding: 0px;';
-  { The margin token is the indent ahead of the first level; without it a
-    ShowRoot=False tree starts at the very edge of its pane. 16 px reads as
-    "inside the sidebar" rather than "clipped by it". }
-  SideMetrics = '--treeview-margin: 16px; --treeview-icon-gap: 6px;';
+  Rows = FlatPanel + '--listview-text-margin: 20px; --listview-icon-gap: 10px; ' +
+    '--listview-small-icon-size: 28px; --listview-large-icon-size: 56px; ' +
+    '--listview-icon-label-width: 129px; --listview-label-height: 26px; ' +
+    '--listview-cell-padding: 10px; --listview-hgap: 10px; --listview-vgap: 12px; font-size: 11px;';
+  Trees = GhostPanel + '--treeview-margin: 39px; --treeview-icon-gap: 7px; ' +
+    '--treeview-lines: guides; --treeview-lines-color: var(--border); font-size: 11px;';
 begin
-  if FToolBar <> nil then FToolBar.StyleOverride := Flat;
-  { The one divider this layout keeps: it closes the chrome band. Without it the
-    path bar and the panes below merge into a single white field. }
-  { Order matters: the shorthand `border: none` in Flat resets every side, so the
-    hairline has to come AFTER it in the same declaration (it does) and must be a
-    side-specific longhand. Written as plain CSS here so the parser sees
-    border-bottom last. }
-  if FPathPanel <> nil then FPathPanel.StyleOverride := Flat +
-    'border-bottom-width: 1px; border-bottom-style: solid; ' +
-    'border-bottom-color: var(--border);';
-  { The sidebar sits left of the content: its divider belongs on its right edge. }
-  if FSidePanel <> nil then FSidePanel.StyleOverride := Sidebar +
-    'border-right: 1px solid var(--border);';
-  if FContent <> nil then FContent.StyleOverride := Flat;
-  if FPreviewPanel <> nil then FPreviewPanel.StyleOverride := Flat;
-  { The status bar closes the window: one line above it, square corners, and its
-    own chrome background so it reads as a footer rather than a fourth pane. }
-  if FStatus <> nil then FStatus.StyleOverride :=
-    'border-radius: 0px; border: none; border-top: 1px solid var(--border);';
-  if FFsList <> nil then FFsList.StyleOverride := Bled + RowMetrics;
-  if FArcList <> nil then FArcList.StyleOverride := Bled + RowMetrics;
-  { The sidebars are trees. They fill the panel, so their own background would
-    cover the panel's tint: they are made transparent and the panel colour shows
-    through. Their row metrics match the lists' so the rows line up. }
-  if FFsTree <> nil then FFsTree.StyleOverride := SideMetrics + Bled +
-    ' background: transparent;';
-  if FArcNavTree <> nil then FArcNavTree.StyleOverride := SideMetrics + Bled +
-    ' background: transparent;';
+  if FStartupPhase then FTitleBar.Height := WelcomeTitleHeight else FTitleBar.Height := WorkspaceTitleHeight;
+  FTitleBar.StyleOverride := FlatPanel + 'background: var(--surface);';
+  FPathPanel.StyleOverride := FlatPanel;
+  FContent.StyleOverride := FlatPanel;
+  FPreviewPanel.StyleOverride := SoftPanel;
+  FStatus.StyleOverride := SoftPanel + 'border-top: 1px solid var(--border); font-size: 10px; color: var(--secondary-ink);';
+  FFsList.StyleOverride := Rows;
+  FArcList.StyleOverride := Rows;
+  FFsTree.StyleOverride := Trees;
+  FArcNavTree.StyleOverride := Trees;
+  if TyDefaultController.Mode = 'dark' then
+  begin
+    FSidePanel.StyleOverride := FlatPanel + 'background: #202d44;';
+    FModeBtn.GlyphName := TyIconSun;
+  end
+  else
+  begin
+    FSidePanel.StyleOverride := FlatPanel + 'background: #eff5fd;';
+    FModeBtn.GlyphName := TyIconMoon;
+  end;
+  FSideTitleBar.StyleOverride := FSidePanel.StyleOverride;
+  LayoutWorkspace(nil);
 end;
 
 procedure TMainForm.ApplySplitterLook;
@@ -8172,18 +8404,21 @@ end;
 
 procedure TMainForm.ApplyPreviewVisibility;
 begin
-  if FPreviewPanel <> nil then FPreviewPanel.Visible := FSettings.ShowPreview;
-  if FPreviewSplitter <> nil then FPreviewSplitter.Visible := FSettings.ShowPreview;
+  if FPreviewPanel <> nil then FPreviewPanel.Visible := FSettings.ShowPreview and not FStartupPhase;
+  if FPreviewSplitter <> nil then FPreviewSplitter.Visible := FSettings.ShowPreview and not FStartupPhase;
   if FPreviewMenu <> nil then FPreviewMenu.Checked := FSettings.ShowPreview;
+  if FPreviewPanel.Visible then ContentResize(nil);
   if FPreviewToggleBtn <> nil then
   begin
     if FSettings.ShowPreview then
     begin
+      FPreviewToggleBtn.StyleOverride := 'color: var(--accent);';
       FPreviewToggleBtn.GlyphName := TyIconPanelRightClose;
       FPreviewToggleBtn.Hint := rsPreviewHideHint;
     end
     else
     begin
+      FPreviewToggleBtn.StyleOverride := 'color: var(--muted);';
       FPreviewToggleBtn.GlyphName := TyIconPanelRightOpen;
       FPreviewToggleBtn.Hint := rsPreviewShowHint;
     end;
@@ -8203,6 +8438,7 @@ begin
   TyDefaultController.ThemeName := ATheme;
   ApplyChromeTheme(TyDefaultController);
   ApplyPreviewTheme;
+  ApplyFlatContainers;
   UpdateThemeChecks;
   SaveSettings;
 end;
@@ -8213,6 +8449,7 @@ begin
   TyDefaultController.Mode := AMode;
   ApplyChromeTheme(TyDefaultController);
   ApplyPreviewTheme;
+  ApplyFlatContainers;
   UpdateThemeChecks;
   SaveSettings;
 end;
@@ -8269,10 +8506,23 @@ begin
   SaveSettings;
 end;
 
+procedure TMainForm.ExpandPreview(Sender: TObject);
+begin
+  if not FPreviewPanel.Visible then Exit;
+  FPreviewPanel.SetExpanded(not FPreviewPanel.Expanded);
+  ContentResize(nil);
+end;
+
 procedure TMainForm.MenuPreviewClick(Sender: TObject);
 begin
+  if FPreviewPanel.Expanded then ExpandPreview(nil);
   FSettings.ShowPreview := not FSettings.ShowPreview;
   ApplyPreviewVisibility;
+  if FSettings.ShowPreview then
+  begin
+    if FMode = nkArchive then ArcSelectionChanged(FArcList, FArcList.ItemIndex, True)
+    else if not FStartupPhase then PreviewFsAt(FFsList.ItemIndex);
+  end;
   SaveSettings;
 end;
 
@@ -8281,7 +8531,7 @@ begin
   if not (Sender is TMenuItem) then Exit;
   FSettings.Language := TMenuItem(Sender).Hint;
   SaveSettings;
-  TyShowMessage(rsDlgLanguageRestart);
+  TzMessageDlg(rsDlgLanguageRestart, mtInformation, [mbOK]);
 end;
 
 { A per-archive override: re-open the same archive with the chosen code page.
@@ -8413,7 +8663,7 @@ procedure TMainForm.MenuAboutClick(Sender: TObject);
 begin
   { The version is read from the bundle at runtime; a plain development build
     shows 'dev'. }
-  TyMessageDlg(Format(rsDlgAboutText, [TzAppVersion]), mtInformation, [mbOK]);
+  TzMessageDlg(Format(rsDlgAboutText, [TzAppVersion]), mtInformation, [mbOK]);
 end;
 procedure TMainForm.MenuAddFolderClick(Sender: TObject); begin DoAddFolder; end;
 

@@ -17,9 +17,9 @@ interface
 uses
   Classes, SysUtils, Graphics,
   tyControls.Types, tyControls.Painter, tyControls.Controller,
-  tyControls.ShellListView, tyControls.ListView,
+  tyControls.ListView.Layout, tyControls.ShellListView, tyControls.ListView,
   tyControls.ImageCollection, tyControls.FileSystem,
-  tzip.ui.zebra;
+  tzip.ui.zebra, tzip.ui.workspace;
 
 type
   TZipIconNeedEvent = procedure(Sender: TObject; const AExt: string) of object;
@@ -69,6 +69,8 @@ type
       const AStyle: TTyStyleSet; AStates: TTyStateSet); override;
   public
     { Re-published: see the unit comment. }
+    property ViewStyle;
+    property RowHeight;
     property SmallImages;
     property LargeImages;
     property Header;
@@ -92,25 +94,15 @@ begin
     HScrollBar.Position := OldX;
 end;
 
-{ Zebra rows: a resting TyListViewItem has no fill of its own, so alternating
-  rows get --surface-alt before the inherited selection/hover paint. }
 procedure TZipShellListView.RenderItem(P: TTyPainter; AIndex: Integer;
   const ACell: TRect; const AStyle: TTyStyleSet; AStates: TTyStateSet);
 var
-  Fill: TTyFill;
-  DisplayPos: Integer;
+  Style: TTyStyleSet;
 begin
-  { AIndex is the ITEM index; sorting makes it differ from the visible row. }
-  DisplayPos := ItemToDisplay(AIndex);
-  if TzZebraRow(AIndex, DisplayPos) and not (tysSelected in AStates) and
-     (ActiveController <> nil) then
-  begin
-    Fill := Default(TTyFill);
-    Fill.Kind := tfkSolid;
-    Fill.Color := ActiveController.Model.ResolveColorToken('--surface-alt', clWhite);
-    P.FillBackground(ACell, Fill, 0);
-  end;
-  inherited RenderItem(P, AIndex, ACell, AStyle, AStates);
+  Style := AStyle;
+  PaintFileCell(P, ACell, Style, AStates, ViewStyle = lvsReport,
+    TzZebraRow(AIndex, ItemToDisplay(AIndex)));
+  inherited RenderItem(P, AIndex, ACell, Style, AStates);
 end;
 
 function TZipShellListView.EnsureIcon(const AName, AExt: string;

@@ -52,6 +52,9 @@ function TzPlatformIconOnly(const APath, AExtension: string; ASize: Integer;
 function TzFallbackIcon(const AExtension: string; ASize: Integer;
   AFolder: Boolean = False): TBGRABitmap;
 
+procedure TzDrawRoundedImage(ACanvas: TCanvas; const ADest, AClip: TRect;
+  AGraphic: TGraphic; ARadius: Integer);
+
 function TzPlatformName: string;
 
 { Installed physical memory in bytes, 0 when unknown. }
@@ -134,6 +137,16 @@ uses tzip.platform_macos;
 var
   { Nil = ask the platform (see TZIconProvider). }
   TZInstalledIconProvider: TZIconProvider = nil;
+
+procedure TzDrawRoundedImage(ACanvas: TCanvas; const ADest, AClip: TRect;
+  AGraphic: TGraphic; ARadius: Integer);
+begin
+  {$IFDEF DARWIN}
+  TzMacDrawRoundedImage(ACanvas, ADest, AClip, AGraphic, ARadius);
+  {$ELSE}
+  ACanvas.StretchDraw(ADest, AGraphic);
+  {$ENDIF}
+end;
 
 function TzFallbackIcon(const AExtension: string; ASize: Integer;
   AFolder: Boolean): TBGRABitmap;

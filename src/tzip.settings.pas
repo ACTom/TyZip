@@ -86,10 +86,10 @@ begin
     first entry had always said "System default". }
   Result.Language := LanguageSystem;
   Result.ShowHidden := False;
-  Result.ShowSidebar := False;
+  Result.ShowSidebar := True;
   Result.ShowPreview := True;
-  Result.SidebarWidth := 260;
-  Result.PreviewWidth := 320;
+  Result.SidebarWidth := 218;
+  Result.PreviewWidth := 316;
   Result.FoldersFirst := True;
   Result.ConfirmDelete := True;
   Result.OpenAfterExtract := False;

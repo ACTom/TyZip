@@ -3,13 +3,20 @@ program ui_archive_workflow;
 { Exercise the real form's event bindings, job timer and listing together.
   The runner supplies a private home for settings, recent files and icons. }
 uses
-  cthreads, Interfaces, Forms, SysUtils, Classes, Controls, LCLType, BGRABitmap,
-  tyControls.TreeView, tyControls.Edit, tyControls.GlyphButtons,
+  cthreads, Interfaces, Forms, Dialogs, tyControls.Dialogs, tyControls.Dialogs.FileDialog, SysUtils, Classes, Controls, ExtCtrls, Graphics, LCLType, LMessages, LCLIntf, BGRABitmap,
+  tyControls.Form, tyControls.Types, tyControls.Controller, tyControls.Columns, tyControls.ListView.Layout, tyControls.TreeView, tyControls.Edit, tyControls.GlyphButtons,
   tzip.i18n, tzip.api, tzip.engine,
-  tzip.commands, tzip.ui.arclist, tzip.main;
+  tyControls.Button, tyControls.ComboBox, tyControls.CheckBox, tyControls.TyLabel, tzip.dialogs, tzip.preview.pane,
+  tzip.commands, tzip.ui.arclist, tzip.ui.workspace, tzip.settings, tzip.main;
+
+type
+  TTestWindow = class(TMainForm)
+  public
+    property Engine: TTyChromeEngine read FEngine;
+  end;
 
 var
-  Window: TMainForm;
+  Window: TTestWindow;
   Tree: TTyTreeView;
   List: TArcListView;
   Filter: TTyEdit;
@@ -119,6 +126,474 @@ begin
   raise Exception.Create('missing history button: ' + AHint);
 end;
 
+procedure CheckWelcomeChrome;
+var
+  Welcome: TComponent;
+  Bar: TTyTitleBar;
+begin
+  Welcome := Window.FindComponent('Welcome');
+  Bar := Welcome.FindComponent('WelcomeTitleBar') as TTyTitleBar;
+  Check(Assigned(Bar) and Bar.Secondary and (Bar.Top = 0) and
+    (Bar.Parent.Top = 0) and (Bar.Parent.Parent = Window) and
+    (Bar.Height = Window.TitleBar.Height) and (Bar.Parent.Align = alLeft) and
+    (Window.TitleBar.Parent.Align = alClient) and Bar.Parent.Visible,
+    'welcome left panel and both title bars start at the window top');
+  Check(TyDefaultController.Metric('--caption-button-margin', 0) = 20,
+    'the system buttons are inset from the window edge');
+end;
+
+procedure CheckTitleBar;
+var
+  Bar, Side: TTyCustomTitleBar;
+  Toggle: TTyGlyphButton;
+  Heading, Icon, Extract: TControl;
+  I: Integer;
+  P: TPoint;
+
+  procedure CheckDrag(ABar: TTyCustomTitleBar; AtPoint: TPoint; const AMessage: string);
+  var
+    Pos: LPARAM;
+    Started: Boolean;
+  begin
+    Pos := MakeLParam(AtPoint.X, AtPoint.Y);
+    ABar.Perform(LM_LBUTTONDOWN, MK_LBUTTON, Pos);
+    Started := Window.Engine.Dragging;
+    ABar.Perform(LM_LBUTTONUP, 0, Pos);
+    Check(Started and not Window.Engine.Dragging, AMessage);
+  end;
+
+begin
+  Bar := Window.TitleBar;
+  Side := Window.FindComponent('SidebarTitleBar') as TTyTitleBar;
+  Check(not (Window.FindComponent('Welcome').FindComponent('WelcomeTitleBar') as
+    TTyTitleBar).Parent.Visible, 'opening an archive hides the entire welcome column');
+  Check(Assigned(Side) and Side.Secondary and not Bar.Secondary and
+    (Bar.Parent = List.Parent.Parent) and (Side.Parent = Tree.Parent) and
+    (Side.Height = Bar.Height), 'the sidebar and workspace have separate, linked title bars');
+  { The hidden form does not align its children until first show. }
+  Bar.Align := alNone;
+  Bar.Width := 1059;
+  Bar.OnResize(Bar);
+  Heading := Bar.FindComponent('WorkspaceTitle') as TTyLabel;
+  Icon := nil;
+  for I := 0 to Bar.ControlCount - 1 do
+    if Bar.Controls[I] is TImage then Icon := Bar.Controls[I];
+  Check(Assigned(Icon) and Icon.Visible and Heading.Visible and (Heading.Width > 0),
+    'the open archive has a title and icon on the title bar');
+  P := Heading.BoundsRect.CenterPoint;
+  CheckDrag(Bar, P, 'the archive name starts a window drag');
+  CheckDrag(Bar, Icon.BoundsRect.CenterPoint, 'the archive icon starts a window drag');
+  CheckDrag(Bar, Point(Heading.Left - 3, P.Y), 'the gap between icon and name is draggable');
+  CheckDrag(Side, Point(108, P.Y), 'the left title bar drags the same window');
+  Check(Bar.ControlAtPos(P, [capfAllowDisabled, capfAllowWinControls]) = Heading,
+    'the full archive name is still available on hover');
+  Extract := Window.FindComponent('ExtractButton') as TTyGlyphButton;
+  Check(Bar.ControlAtPos(Extract.BoundsRect.CenterPoint, [capfAllowWinControls]) = Extract,
+    'the extract button remains interactive');
+  Toggle := Window.FindComponent('ShowSidebar') as TTyGlyphButton;
+  Check(not Toggle.Visible and Side.Parent.Visible and (Icon.Left < 40),
+    'an open sidebar keeps the workspace title next to the divider');
+  (Side.FindComponent('HideSidebar') as TTyGlyphButton).Click;
+  Check(not Side.Parent.Visible and Toggle.Visible and (Icon.Left > Toggle.Left + Toggle.Width),
+    'the folded title clears the sidebar button');
+  CheckDrag(Bar, Heading.BoundsRect.CenterPoint, 'the folded title still starts a window drag');
+  Toggle.Click;
+  Check(Side.Parent.Visible and Side.Secondary and not Toggle.Visible,
+    'reopening the sidebar restores its own title bar');
+  Bar.Align := alTop;
+end;
+
+procedure CheckSidebarSelection;
+var
+  Shot: TBitmap;
+  Inside, Edge: TColor;
+begin
+  Shot := TBitmap.Create;
+  try
+    Shot.SetSize(218, 130);
+    Tree.RenderTo(Shot.Canvas, Rect(0, 0, Shot.Width, Shot.Height), 96);
+    Inside := Shot.Canvas.Pixels[165, 18];
+    Edge := Shot.Canvas.Pixels[7, 18];
+    Check((Inside <> Edge) and (Blue(Inside) > Red(Inside)) and
+      ((TyDefaultController.Mode = 'dark') or (Red(Inside) > 160)),
+      'the folder highlight is inset and uses a pale blue in light mode');
+  finally Shot.Free; end;
+end;
+
+procedure CheckSidebarScroll;
+const
+  Distance = 16;
+  LongName = 'Horizontal scrolling in a folder with a long name';
+var
+  Sidebar: TWorkspaceTree;
+  Shot: TBitmap;
+  RootX, FolderX: Integer;
+
+  function TextLeft(ARow: Integer): Integer;
+  var
+    X, Y, Middle: Integer;
+    Background: TColor;
+  begin
+    Middle := ARow * Sidebar.DefaultNodeHeight + Sidebar.DefaultNodeHeight div 2;
+    Background := Shot.Canvas.Pixels[20, Middle];
+    for X := 21 to Shot.Width - 21 do
+      for Y := Middle - 7 to Middle + 7 do
+        if Shot.Canvas.Pixels[X, Y] <> Background then Exit(X);
+    raise Exception.Create('missing sidebar caption');
+  end;
+
+begin
+  Sidebar := TWorkspaceTree.Create(nil);
+  Shot := TBitmap.Create;
+  try
+    Sidebar.Parent := Tree.Parent;
+    Sidebar.StyleOverride := Tree.StyleOverride;
+    Sidebar.SetBounds(0, 0, 218, 130);
+    Sidebar.ShowRoot := False;
+    Sidebar.ShowTreeLines := False;
+    Sidebar.ShowButtons := False;
+    Sidebar.HideSelection := False;
+    Sidebar.Items.Add(nil, LongName + '.zip');
+    Sidebar.Items.AddChild(Sidebar.Items[0], LongName);
+    Sidebar.Items[0].Expanded := True;
+    Sidebar.Selected := Sidebar.Items[1].Node;
+    Shot.SetSize(Sidebar.Width, Sidebar.Height);
+    Sidebar.RenderTo(Shot.Canvas, Sidebar.ClientRect, 96);
+    RootX := TextLeft(0);
+    FolderX := TextLeft(1);
+    Sidebar.HScroll.Position := Distance;
+    Sidebar.RenderTo(Shot.Canvas, Sidebar.ClientRect, 96);
+    Check((Sidebar.ScrolledLeft = Distance) and (TextLeft(0) = RootX - Distance),
+      'the archive caption tracks the horizontal scroll bar');
+    Check(TextLeft(1) = FolderX - Distance,
+      'the selected folder caption scrolls by the same distance as the archive');
+  finally
+    Shot.Free;
+    Sidebar.Free;
+  end;
+end;
+
+procedure CheckDialogLabels(Parent: TWinControl);
+var
+  I, W, H: Integer;
+  L: TTyLabel;
+begin
+  for I := 0 to Parent.ControlCount - 1 do
+    if Parent.Controls[I] is TTyLabel then
+    begin
+      L := TTyLabel(Parent.Controls[I]);
+      if L.Caption = '' then Continue;
+      L.MeasureCaption(96, L.Width, W, H);
+      Check((W <= L.Width) and (H <= L.Height), 'dialog label fits: ' + L.Caption);
+    end
+    else if Parent.Controls[I] is TWinControl then
+      CheckDialogLabels(TWinControl(Parent.Controls[I]));
+end;
+
+procedure CheckArchiveOptionSpacing(Parent: TWinControl);
+var
+  I, PreviousTop: Integer;
+  C: TControl;
+begin
+  PreviousTop := -1;
+  for I := 0 to Parent.ControlCount - 1 do
+  begin
+    C := Parent.Controls[I];
+    if C is TWinControl then CheckArchiveOptionSpacing(TWinControl(C));
+    if not C.Visible or not (C is TTyLabel) then Continue;
+    if C.Caption = rsDlgThreads then PreviousTop := C.Top;
+    if (C.Caption = rsDlgPasses) and (PreviousTop >= 0) then
+      Check((C.Top > PreviousTop) and (C.Top - PreviousTop <= 48),
+        'ZIP passes follows threads without leaving space for hidden LZMA controls');
+  end;
+end;
+
+procedure CheckFileDialog(D: TTyCustomFileDialog);
+var
+  F: TTyFileDialogForm;
+  I: Integer;
+  Primary: Boolean;
+begin
+  try
+    D.InitialDir := Home;
+    F := D.BuildForm;
+    try
+      Primary := False;
+      for I := 0 to F.ButtonCount - 1 do
+        if F.Buttons[I].Default then
+          Primary := (F.Buttons[I].StyleClass = 'primary') and (F.Buttons[I].ModalResult = mrOK);
+      Check(Primary and (F.ShellList.Header.Height >= 32) and (F.ShellList.RowHeight >= 34),
+        'file choosers have a primary action and a readable header and rows');
+    finally F.Free; end;
+  finally D.Free; end;
+end;
+
+procedure CheckWorkspaceStyles;
+var
+  Style: TTyStyleSet;
+  Rule: TControl;
+  Prompt: TTextPromptForm;
+  MessageDlg: TTyDialog;
+  CreateDlg: TNewArchiveDialog;
+  SettingsDlg: TSettingsForm;
+begin
+  Rule := WorkspaceRule(Window, 0, 0, 200, 1);
+  try
+    Check(Rule.Height = 1, 'navigation and preview rules stay one pixel high');
+  finally Rule.Free; end;
+  Style := TyDefaultController.Model.ResolveStyle('TyBreadcrumbItem', '', []);
+  Check(Style.FontSize >= 11, 'breadcrumb text is as legible as the file list');
+  Style := TyDefaultController.Model.ResolveStyle('TyMenuItem', '', []);
+  Check((Style.FontSize >= 11) and (Style.Padding.Top + Style.Padding.Bottom >= 14),
+    'popup items have readable text and vertical space');
+  Style := TyDefaultController.Model.ResolveStyle('TyLabel', '', []);
+  Check(Style.FontSize >= 11, 'dialog text uses the workspace body size');
+  Prompt := TTextPromptForm.Create(Window, 'Rename',
+    'Name of the file in this archive' + LineEnding + 'A second line of instructions', 'example.txt');
+  try
+    Check((Prompt.TitleBar.Height >= Prompt.Px(40)) and
+      (Prompt.Buttons[0].Height >= Prompt.Px(32)), 'dialog chrome has room for the larger type');
+    Check(Prompt.Buttons[0].Default and (Prompt.Buttons[0].StyleClass = 'primary') and
+      Prompt.Buttons[1].Cancel, 'the primary action matches the default and keeps Cancel');
+    Check(Prompt.ActiveControl.Top >= Prompt.ActiveControl.Parent.Controls[0].BoundsRect.Bottom,
+      'a multiline prompt fits above its input');
+    CheckDialogLabels(Prompt);
+  finally Prompt.Free; end;
+  MessageDlg := TzBuildMessageDialog('Continue?', mtConfirmation, [mbYes, mbNo, mbCancel]);
+  try
+    Check(MessageDlg.Buttons[0].Default and (MessageDlg.Buttons[0].StyleClass = 'primary') and
+      (MessageDlg.Buttons[0].ModalResult = mrYes) and (MessageDlg.Buttons[2].ModalResult = mrCancel),
+      'confirmation dialogs share the primary action and keep their modal results');
+  finally MessageDlg.Free; end;
+  CheckFileDialog(TZipOpenDialog.Create(Window));
+  CheckFileDialog(TZipSaveDialog.Create(Window));
+  CreateDlg := TNewArchiveDialog.Create(Window, 2, Home + 'example.zip', 'zip');
+  try
+    Application.ProcessMessages;
+    CheckDialogLabels(CreateDlg);
+    CheckArchiveOptionSpacing(CreateDlg);
+  finally CreateDlg.Free; end;
+  SettingsDlg := TSettingsForm.Create(Window, DefaultSettings, Home);
+  try
+    Application.ProcessMessages;
+    CheckDialogLabels(SettingsDlg);
+  finally SettingsDlg.Free; end;
+end;
+
+procedure CheckImagePreview;
+var
+  Pane: TPreviewPane;
+  Img: TImage;
+  Bar, Details: TWinControl;
+  Fit, ControlsAt: TRect;
+  Handled: Boolean;
+  Shot: TBitmap;
+  ZoomIn, ZoomFit: TTyGlyphButton;
+  Style: TTyStyleSet;
+  Item: TListingItem;
+
+  procedure PaintImage;
+  begin
+    Shot.SetSize(Img.Width, Img.Height);
+    Shot.Canvas.Brush.Color := clLime;
+    Shot.Canvas.FillRect(Img.ClientRect);
+    Img.Perform(LM_PAINT, WPARAM(Shot.Canvas.Handle), 0);
+  end;
+
+begin
+  Pane := TPreviewPane.Create(nil);
+  Shot := TBitmap.Create;
+  try
+    Pane.Align := alNone;
+    Pane.Parent := Window;
+    Pane.SetBounds(0, 0, 316, 650);
+    Details := Pane.FindComponent('ArchiveDetails') as TWinControl;
+    Details.Width := Pane.ClientWidth;
+    Item := Default(TListingItem);
+    Item.Name := 'camp.png';
+    Pane.ShowDetails(Item, '', '');
+    Pane.ShowImage(TBGRABitmap.Create(800, 600, clRed), Item.Name);
+    Img := Pane.FindComponent('PreviewImage') as TImage;
+    Bar := Pane.FindComponent('PreviewZoomBar') as TWinControl;
+    Fit := Img.BoundsRect;
+    Check(not Pane.Bar.Visible and Assigned(Bar) and not Bar.Visible,
+      'image preview has no permanent toolbar');
+    Check((Fit.Top <= 56) and (Fit.Left = 20) and
+      (Abs(Pane.ClientHeight - Details.Height - Fit.Bottom) <= 6),
+      'the fitted 4:3 picture has no space reserved for the hidden toolbar');
+    PaintImage;
+    Check((Shot.Canvas.Pixels[0, 0] = clLime) and
+      (Shot.Canvas.Pixels[Img.Width - 1, Img.Height - 1] = clLime) and
+      (Shot.Canvas.Pixels[10, 10] = clRed), 'preview clips the corners of the displayed image');
+    Img.Perform(CM_MOUSEENTER, 0, 0);
+    Check(Bar.Visible and Fit.Contains(Bar.BoundsRect) and (Img.BoundsRect = Fit),
+      'hover overlays zoom controls inside the picture without moving it');
+    ZoomIn := Pane.FindComponent('PreviewZoomIn') as TTyGlyphButton;
+    ZoomFit := Pane.FindComponent('PreviewZoomFit') as TTyGlyphButton;
+    Style := TyDefaultController.Model.ResolveStyle('TyButton', ZoomIn.StyleClass, [tysHover]);
+    Check((Red(TyColorToLCL(Style.Background.Color)) < 150) and
+      (Red(TyColorToLCL(Style.TextColor)) > 200), 'hover keeps white zoom controls legible');
+    ControlsAt := Bar.BoundsRect;
+    ZoomIn.Perform(CM_MOUSEENTER, 0, 0);
+    ZoomIn.Click;
+    Pane.Resize;
+    Check((Img.Width > Fit.Width) and Bar.Visible, 'hover controls zoom in');
+    Check(Bar.BoundsRect = ControlsAt, 'buttons stay under the pointer for repeated clicks');
+    PaintImage;
+    Check((Shot.Canvas.Pixels[-Img.Left, 50 - Img.Top] = clLime) and
+      (Shot.Canvas.Pixels[20 - Img.Left, 70 - Img.Top] = clRed),
+      'zoom clips to the visible corners, leaving the original image intact');
+    ZoomFit.Click;
+    Check(Img.BoundsRect = Fit, 'fit ignores the floating controls');
+    Check(Assigned(ZoomIn.OnMouseWheel), 'wheel zoom is available over floating controls');
+    Handled := False;
+    ZoomIn.OnMouseWheel(ZoomIn, [], 120, Point(10, 10), Handled);
+    Check(Handled and (Img.Width > Fit.Width), 'scrolling on the toolbar zooms the picture');
+    ZoomFit.Click;
+    ZoomIn.Perform(CM_MOUSELEAVE, 0, 0);
+    Img.Perform(CM_MOUSELEAVE, 0, 0);
+    Check(not Bar.Visible and (Img.BoundsRect = Fit), 'leaving hides zoom without moving the picture');
+    Pane.Height := 460;
+    Check(Img.Height >= 90, 'a short window leaves room to see the photo behind the controls');
+    Pane.Height := 650;
+    Pane.SetExpanded(True);
+    { Hidden forms do not align the bottom panel automatically. }
+    Pane.Width := 800;
+    Details.Width := Pane.ClientWidth;
+    Pane.Resize;
+    Pane.SetExpanded(False);
+    Pane.Width := 316;
+    Details.Width := Pane.ClientWidth;
+    Pane.Resize;
+    Check(Details.ClientRect.Contains(Pane.ExtractButton.BoundsRect),
+      'leaving expanded preview restores the width of the extract button');
+    Pane.Width := 160;
+    Img.Perform(CM_MOUSEENTER, 0, 0);
+    Check(Bar.Visible and Pane.ClientRect.Contains(Bar.BoundsRect),
+      'the zoom controls stay accessible in a narrow preview');
+    Pane.ShowText('new.txt', TBytes.Create(65), 0, False);
+    Check(not Bar.Visible and Pane.Bar.Visible and (Pane.Bar.Align = alBottom)
+      and Pane.EncCombo.Visible and Pane.WrapButton.Visible, 'text keeps its own bottom toolbar');
+    Pane.ShowImage(TBGRABitmap.Create(24, 32), 'small.png');
+    Img.OnMouseMove(Img, [], 8, 8);
+    Check(Bar.Visible, 'moving over the replacement image shows its controls');
+    Pane.ClearImage;
+    Check(not Bar.Visible and not Pane.Bar.Visible, 'clearing the preview hides both bars');
+  finally
+    Shot.Free;
+    Pane.Free;
+  end;
+end;
+
+procedure CheckWorkspace;
+var
+  I, VisibleCount: Integer;
+  Grid, Report, Folders: TTyGlyphButton;
+  Pane: TPreviewPane;
+  L: TTyLabel;
+begin
+  VisibleCount := 0;
+  for I := 0 to List.Header.Columns.Count - 1 do
+    if TTyColumn(List.Header.Columns.Items[I]).Visible then Inc(VisibleCount);
+  Check((VisibleCount = 4) and (List.Header.Columns.Count = 13),
+    'compact view keeps all archive columns available');
+  Folders := Window.FindComponent('ToggleArchiveFolders') as TTyGlyphButton;
+  Check(Assigned(Folders) and Folders.Visible, 'archive sidebar offers a folder disclosure');
+  Folders.Click;
+  Check(not Tree.Expanded[Tree.Items[0].Node] and (Row('inner.zip') > 0),
+    'collapsing the sidebar branch leaves the current listing open');
+  Folders.Click;
+  Check(Tree.Expanded[Tree.Items[0].Node], 'the sidebar branch opens again');
+  CheckSidebarSelection;
+  CheckSidebarScroll;
+  CheckWorkspaceStyles;
+  Check((List.RowHeight >= 46) and (List.Header.Height >= 39),
+    'report rows and header leave space for the larger file icons and text');
+  Grid := Window.FindComponent('GridView') as TTyGlyphButton;
+  Report := Window.FindComponent('ListView') as TTyGlyphButton;
+  Check(Assigned(Grid) and Assigned(Report), 'both view switches are present');
+  Pane := List.Parent.FindChildControl('PreviewPanel') as TPreviewPane;
+  Check(Assigned(Pane), 'preview pane available');
+  L := Pane.FindComponent('ArchiveDetails').FindComponent('DetailsName') as TTyLabel;
+  Check(Assigned(L) and (L.Caption = 'first.zip') and (Pane.ExtractButton.Caption = rsExtractAll),
+    'the archive overview offers full extraction before selection');
+  List.ItemIndex := Row('inner.zip');
+  Check(L.Caption = 'inner.zip', 'details use current entry');
+  Check(Pane.ExtractButton.Left + Pane.ExtractButton.Width <= Pane.Width,
+    'extract stays inside the preview pane');
+  Pane.ExpandButton.Click;
+  Check(Pane.Expanded, 'preview expands');
+  Pane.ExpandButton.Click;
+  Check(not Pane.Expanded, 'preview returns to details');
+  Grid.Click;
+  Check((List.ViewStyle = lvsIcon) and (List.ItemIndex = Row('inner.zip')),
+    'grid view preserves the selected archive entry');
+  Report.Click;
+  Check((List.ViewStyle = lvsReport) and (List.ItemIndex = Row('inner.zip')),
+    'list view preserves the selected archive entry');
+  List.Selected[Row('alpha')] := True;
+  List.Selected[Row('inner.zip')] := False;
+  Check((L.Caption = 'alpha') and (Pane.ExtractButton.Caption = rsExtractSelected),
+    'deselecting the focused row still previews the remaining selection');
+  List.ClearSelection;
+  Check((L.Caption = 'first.zip') and (Pane.ExtractButton.Caption = rsExtractAll),
+    'clearing selection restores the archive overview');
+end;
+
+procedure CheckExtractRange;
+var
+  Info: TExtractDialogInfo;
+  D: TExtractDialogForm;
+  Body: TComponent;
+  Smart, Named: TTyCheckBox;
+  Output: TTyLabel;
+  Quick: TTyComboBox;
+begin
+  Info := Default(TExtractDialogInfo);
+  Info.ArchiveName := 'first.zip';
+  Info.DefaultDest := Home;
+  Info.InitialDest := Home + 'Downloads';
+  Info.SelectionCount := 1;
+  Info.Count := 2;
+  Info.SelectedBytes := 123;
+  Info.TotalBytes := 456;
+  SetLength(Info.Entries, 2);
+  Info.Entries[0].Name := 'first.txt';
+  Info.Entries[1].Name := 'other.txt';
+  D := TExtractDialogForm.Create(Window, Info);
+  try
+    { A real ShowModal processes Cocoa's pending layout callbacks while the
+      dialog and its controls are alive. This test never shows the dialog. }
+    Application.ProcessMessages;
+    Body := D.FindComponent('Body');
+    Smart := Body.FindComponent('SmartExtract') as TTyCheckBox;
+    Named := Body.FindComponent('SmartFolder') as TTyCheckBox;
+    Output := Body.FindComponent('SummaryCard').FindComponent('OutputPath') as TTyLabel;
+    Quick := Body.FindComponent('QuickDestination') as TTyComboBox;
+    Check((Output.Hint = Info.InitialDest) and (Quick.ItemIndex = 2),
+      'a drop on Downloads prefills the matching quick destination');
+    Quick.ItemIndex := 4;
+    Quick.OnChange(Quick);
+    Check(Output.Hint = ExcludeTrailingPathDelimiter(Home),
+      'beside the archive stays available after a sidebar drop');
+    Check(D.Partial and not Smart.Enabled, 'selection starts without smart extraction');
+    (Body.FindComponent('ExtractWhole') as TTyButton).Click;
+    Check(not D.Partial and Smart.Enabled, 'whole archive allows smart extraction');
+    Smart.Checked := True;
+    Check(D.Options.SmartExtract and not Named.Enabled, 'smart excludes named folder');
+    Check(Output.Hint = Home + 'first', 'preview follows multi-root smart output');
+    (Body.FindComponent('ExtractSelected') as TTyButton).Click;
+    Check(D.Partial and not D.Options.SmartExtract and Named.Enabled,
+      'returning to selection clears smart extraction');
+    Check(Output.Hint = ExcludeTrailingPathDelimiter(Home), 'partial output restored');
+    Named.Checked := True;
+    (Body.FindComponent('Destination') as TTyEdit).Text := Home + 'chosen';
+    Check(Output.Hint = Home + 'chosen/first', 'manual path updates named output');
+  finally
+    D.Free;
+  end;
+end;
+
 procedure NavigateSortFilter;
 var
   Before: Integer;
@@ -170,6 +645,8 @@ begin
   ClickHistory(rsMenuBack);
   AwaitListing('nested.txt', 2);
   Check(Tree.Items.Count = 1, 'back restores the nested tree');
+  Check(not (Window.FindComponent('ToggleArchiveFolders') as TTyGlyphButton).Visible,
+    'an archive without folders has no disclosure');
   ClickHistory(rsMenuForward);
   AwaitListing('inner.zip', 4);
   Check(Folder('alpha').Node <> nil, 'forward restores outer folders');
@@ -204,15 +681,28 @@ begin
     MakeZip('second.zip', ['second.txt']);
 
     TzInstallTestIconProvider(@TestIcon);
-    Window := TMainForm.Create(nil);
+    { poMainFormCenter dialogs ask Application.MainForm for its monitor. }
+    Application.ShowMainForm := False;
+    Application.CreateForm(TTestWindow, Window);
     try
       Tree := Window.FindComponent('ArcNavTree') as TTyTreeView;
       List := Window.FindComponent('ArcList') as TArcListView;
       Filter := Window.FindComponent('FilterEdit') as TTyEdit;
       Check(not Window.Visible, 'the test runs without showing a window');
+      Check(Assigned(Window.FindComponent('Welcome')) and
+        Assigned(Window.FindComponent('Welcome').FindComponent('RecentSearch')), 'welcome offers recent search');
+      CheckWelcomeChrome;
       Application.OnDropFiles(Application, [Home + 'first.zip']);
+      Check((Window.FindComponent('Welcome') as TControl).Visible,
+        'keep the welcome view available while opening can still fail or be cancelled');
       Window.OnDropFiles(Window, [Home + 'first.zip']);
       AwaitListing('inner.zip', 4);
+      Check(not (Window.FindComponent('Welcome') as TControl).Visible,
+        'a successful open replaces the welcome view');
+      CheckTitleBar;
+      CheckWorkspace;
+      CheckImagePreview;
+      CheckExtractRange;
       NavigateSortFilter;
       NestedAndReopen;
       Check(not Window.Visible, 'navigation never requires a visible window');
@@ -227,6 +717,7 @@ begin
     on E: Exception do
     begin
       WriteLn('FAIL ', E.Message);
+      DumpExceptionBackTrace(Output);
       Halt(1);
     end;
   end;

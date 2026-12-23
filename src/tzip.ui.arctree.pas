@@ -34,16 +34,23 @@ type
 
 { Call AHandler for every move of ATree's current node, whether the user clicked,
   used the keyboard or the code selected a node. }
-procedure TzBindTreeMoved(ATree: TTyTreeView; AHandler: TTzTreeMovedEvent);
+procedure TzBindTreeMoved(ATree: TTyTreeView; AHandler: TTzTreeMovedEvent;
+  AExpansion: TTyTreeNodeEvent = nil);
 
 implementation
 
-procedure TzBindTreeMoved(ATree: TTyTreeView; AHandler: TTzTreeMovedEvent);
+procedure TzBindTreeMoved(ATree: TTyTreeView; AHandler: TTzTreeMovedEvent;
+  AExpansion: TTyTreeNodeEvent);
 begin
   if (ATree = nil) or (AHandler = nil) then Exit;
   { OnChange, not OnSelectionChanged: that is the event a single-select tree
     fires for clicks, keys and programmatic moves (see the unit comment). }
   ATree.OnChange := AHandler;
+  if Assigned(AExpansion) then
+  begin
+    ATree.OnExpanded := AExpansion;
+    ATree.OnCollapsed := AExpansion;
+  end;
 end;
 
 end.

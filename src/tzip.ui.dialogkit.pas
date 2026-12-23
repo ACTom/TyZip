@@ -20,23 +20,26 @@ uses
   tyControls.Dialogs;
 
 const
+  NoteStyle = 'color: alpha(var(--on-surface), 0.68); font-size: 10px;';
+
   { Shared layout metrics, in logical pixels. Every dialog multiplies these
     through TTyDialog.Px, so a change here re-proportions all of them at once. }
-  cPad = 16;          { dialog body padding }
+  cPad = 20;          { dialog body padding }
   cGap = 8;           { gap between a label/value pair or a control and its neighbour }
-  cLabelH = 20;
-  cEditH = 28;
-  cCheckH = 24;
-  cComboH = 28;
-  cBodyBtnH = 30;
+  cLabelH = 22;
+  cEditH = 32;
+  cCheckH = 26;
+  cComboH = 32;
+  cBodyBtnH = 32;
 
-{ The alClient body panel a dialog's content is parented to. Transparent, so the
-  dialog's own themed surface shows through -- the same class the TTyDialog
-  button bar uses. }
+{ The flat content surface between the title and action bars. }
 function NewBody(ADlg: TTyDialog): TTyPanel;
 
 function NewLabel(AParent: TWinControl; const ACaption: string;
   ALeft, ATop, AWidth, AHeight: Integer): TTyLabel;
+
+function NewPrompt(AParent: TWinControl; const ACaption: string;
+  ALeft, ATop, AWidth: Integer): TTyLabel;
 
 function NewEdit(AParent: TWinControl; ALeft, ATop, AWidth, AHeight: Integer): TTyEdit;
 
@@ -61,7 +64,7 @@ begin
   Result.Name := 'Body';
   Result.Align := alClient;
   Result.Caption := '';
-  Result.StyleClass := 'ghost';
+  Result.StyleOverride := 'background: var(--surface); border: none; border-radius: 0px; padding: 0px;';
 end;
 
 function NewLabel(AParent: TWinControl; const ACaption: string;
@@ -74,6 +77,18 @@ begin
   Result.Top := ATop;
   Result.Width := AWidth;
   Result.Height := AHeight;
+end;
+
+function NewPrompt(AParent: TWinControl; const ACaption: string;
+  ALeft, ATop, AWidth: Integer): TTyLabel;
+var
+  W, H: Integer;
+begin
+  Result := NewLabel(AParent, ACaption, ALeft, ATop, AWidth, 1);
+  Result.AutoSize := False;
+  Result.WordWrap := True;
+  Result.MeasureCaption(AParent.Font.PixelsPerInch, AWidth, W, H);
+  Result.Height := H;
 end;
 
 function NewEdit(AParent: TWinControl; ALeft, ATop, AWidth, AHeight: Integer): TTyEdit;

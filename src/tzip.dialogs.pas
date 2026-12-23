@@ -12,12 +12,12 @@ unit tzip.dialogs;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, Graphics, StdCtrls, LCLType, Dialogs, ExtCtrls,
+  Classes, SysUtils, FileCtrl, Forms, Controls, Graphics, StdCtrls, LCLType, Dialogs, ExtCtrls,
   tyControls.Controller, tyControls.BuiltinThemes, tyControls.Form,
   tyControls.Panel, tyControls.TyLabel, tyControls.Edit,
   tyControls.ComboBox, tyControls.CheckBox, tyControls.SpinEdit,
   tyControls.Memo,
-  tyControls.Button, tyControls.ProgressBar,
+  tyControls.Button, tyControls.ProgressBar, tyControls.CharImage, tyControls.Icons.Lucide, tyControls.Types,
   tyControls.PageControl, tyControls.TabSheet,
   tzip.platform,
   tyControls.Dialogs, tyControls.Dialogs.SelectPath,
@@ -29,12 +29,25 @@ uses
 
 type
 
+  { Use the component's form-built hook so Execute retains its own selection,
+    multi-file and cancel handling. }
+  TZipOpenDialog = class(TTyOpenDialog)
+  protected
+    procedure FormBuilt(AForm: TTyFileDialogForm); override;
+  end;
+
+  TZipSaveDialog = class(TTySaveDialog)
+  protected
+    procedure FormBuilt(AForm: TTyFileDialogForm); override;
+  end;
+
   { Every TyZip dialog is a Cocoa form too: keep its native scroll view from
     shifting the dialog content on a wheel tick (see tzip.ui.scrollguard). }
   TZipDialog = class(TTyDialog)
   private
     FScrollGuardTimer: TTimer;
     procedure ScrollGuardTick(Sender: TObject);
+    procedure FitBody(AWidth, AHeight: Integer);
   protected
     procedure DoShow; override;
     procedure DoHide; override;
@@ -92,6 +105,14 @@ type
 
   { What the extract dialog collects. Destination resolution and conflict
     naming happen in tzip.extract; this only gathers the choices. }
+  TExtractDialogInfo = record
+    ArchiveName, DefaultDest, InitialDest: string;
+    Count, SelectionCount: Integer;
+    SelectedBytes, TotalBytes: QWord;
+    OpenAfter, NeedsPassword: Boolean;
+    Entries: TExtractEntryArray;
+  end;
+
   TExtractDialogForm = class(TZipDialog)
   private
     FDest: TTyEdit;
@@ -100,17 +121,22 @@ type
     FDeleteAfter: TTyCheckBox;
     FSmartFolder: TTyCheckBox;
     FSmartExtract: TTyCheckBox;
-    FPartial: Boolean;
+    FPartial, FPlanned: Boolean;
+    FLayout: TSmartLayout;
+    FInfo: TExtractDialogInfo;
+    FSelected, FWhole: TTyButton;
+    FOutput, FSummary: TTyLabel;
     FConflict: TTyComboBox;
     FQuick: TTyComboBox;
+    procedure RangeClick(Sender: TObject);
+    procedure DestinationChange(Sender: TObject);
     procedure BrowseClick(Sender: TObject);
     procedure QuickChange(Sender: TObject);
     procedure ModeChange(Sender: TObject);
     function GetOptions: TExtractOptions;
   public
-    constructor Create(AOwner: TComponent;
-      ACount: Integer; const ADefaultDest: string;
-      ANeedsPassword, APartial: Boolean); reintroduce;
+    constructor Create(AOwner: TComponent; const AInfo: TExtractDialogInfo); reintroduce;
+    property Partial: Boolean read FPartial;
     property Options: TExtractOptions read GetOptions;
   end;
 
@@ -154,7 +180,7 @@ type
     FLblLevel: TTyLabel;
     FLblVolume: TTyLabel;
     FLblCodepage: TTyLabel;
-    FLblCpNote: TTyLabel;
+    FLblCpNote, FEncryptNote: TTyLabel;
     FLblThreads: TTyLabel;
     FLblThreadsAuto: TTyLabel;
     FChkSolid: TTyCheckBox;
@@ -219,9 +245,8 @@ type
 
 function AskPassword(AOwner: TForm; const APrompt: string; var APassword: string): Boolean;
 
-function ShowExtractDialog(AOwner: TForm;
-  ACount: Integer; const ADefaultDest: string; ANeedsPassword, APartial: Boolean;
-  out AOptions: TExtractOptions): Boolean;
+function ShowExtractDialog(AOwner: TForm; const AInfo: TExtractDialogInfo;
+  out AOptions: TExtractOptions; out APartial: Boolean): Boolean;
 
 { The Finder smart service has no conflict policy of its own: when files from
   the archive already exist in the destination, ask once for that archive.
@@ -278,7 +303,93 @@ type
     property OnCancelClick: TNotifyEvent read FOnCancel write FOnCancel;
   end;
 
+function TzSelectDirectory(const ACaption: string; var ADir: string): Boolean;
+function TzBuildMessageDialog(const AMsg: string; AType: TMsgDlgType;
+  AButtons: TMsgDlgButtons): TTyDialog;
+function TzMessageDlg(const AMsg: string; AType: TMsgDlgType;
+  AButtons: TMsgDlgButtons): TModalResult;
+
 implementation
+
+procedure StyleDialog(D: TTyDialog);
+var
+  I: Integer;
+begin
+  D.StyleOverride := 'background: var(--surface);';
+  D.TitleBar.StyleOverride := 'background: var(--surface);';
+  if D.ButtonCount = 0 then Exit;
+  TTyPanel(D.Buttons[0].Parent).StyleOverride :=
+    'background: var(--surface-alt); border: none; border-radius: 0px;';
+  for I := 0 to D.ButtonCount - 1 do
+    if D.Buttons[I].Default then D.Buttons[I].StyleClass := 'primary';
+end;
+
+procedure StyleFileDialog(D: TTyFileDialogForm);
+begin
+  StyleDialog(D);
+  D.ShellList.Header.Height := D.Px(34);
+  D.ShellList.RowHeight := D.Px(36);
+end;
+
+procedure TZipOpenDialog.FormBuilt(AForm: TTyFileDialogForm);
+begin
+  inherited FormBuilt(AForm);
+  StyleFileDialog(AForm);
+end;
+
+procedure TZipSaveDialog.FormBuilt(AForm: TTyFileDialogForm);
+begin
+  inherited FormBuilt(AForm);
+  StyleFileDialog(AForm);
+end;
+
+function TzSelectDirectory(const ACaption: string; var ADir: string): Boolean;
+var
+  D: TTySelectPathForm;
+begin
+  D := TyBuildSelectPathDialog(ACaption, '');
+  try
+    StyleDialog(D);
+    D.Tree.DefaultNodeHeight := D.Px(32);
+    D.Directory := ADir;
+    Result := D.ShowModal = mrOK;
+    if Result then ADir := D.Directory;
+  finally
+    D.Free;
+  end;
+end;
+
+function TzBuildMessageDialog(const AMsg: string; AType: TMsgDlgType;
+  AButtons: TMsgDlgButtons): TTyDialog;
+begin
+  Result := TyBuildMessageDialog(AMsg, AType, AButtons);
+  StyleDialog(Result);
+end;
+
+function TzMessageDlg(const AMsg: string; AType: TMsgDlgType;
+  AButtons: TMsgDlgButtons): TModalResult;
+var
+  D: TTyDialog;
+begin
+  D := TzBuildMessageDialog(AMsg, AType, AButtons);
+  try
+    Result := D.ShowModal;
+  finally
+    D.Free;
+  end;
+end;
+
+procedure TZipDialog.FitBody(AWidth, AHeight: Integer);
+begin
+  StyleDialog(Self);
+  if ButtonCount = 0 then
+  begin
+    ButtonBar.Visible := False;
+    Dec(AHeight, ButtonBar.Height);
+  end;
+  { AutoSizeToContent already adds 16 logical pixels on each side and below. }
+  AutoSizeToContent(AWidth + 2 * Px(cPad) - Px(32), AHeight + Px(cPad) - Px(16));
+end;
 
 procedure TZipDialog.ScrollGuardTick(Sender: TObject);
 begin
@@ -339,6 +450,7 @@ end;
 constructor TPasswordForm.Create(AOwner: TComponent; const APrompt, APassword: string);
 var
   Body: TTyPanel;
+  Prompt: TTyLabel;
   Pad, CW: Integer;
 begin
   inherited CreateNew(AOwner);
@@ -352,17 +464,17 @@ begin
   CW := Px(360);
 
   Body := NewBody(Self);
-  NewLabel(Body, APrompt, Pad, Pad, CW, Px(40)).WordWrap := True;
-  FEdit := NewEdit(Body, Pad, Pad + Px(48), CW, Px(cEditH));
+  Prompt := NewPrompt(Body, APrompt, Pad, Pad, CW);
+  FEdit := NewEdit(Body, Pad, Prompt.Top + Prompt.Height + Px(cGap), CW, Px(cEditH));
   FEdit.PasswordChar := '*';
   FEdit.Text := APassword;
-  FShow := NewCheckBox(Body, rsDlgShowPassword, Pad, Pad + Px(84),
-    Px(220), Px(cCheckH));
+  FShow := NewCheckBox(Body, rsDlgShowPassword, Pad, FEdit.Top + FEdit.Height + Px(cGap),
+    CW, Px(cCheckH));
   FShow.OnChange := @ShowChange;
 
   AddButton(rsDlgOK, mrOk, True, False);
   AddButton(rsDlgCancel, mrCancel, False, True);
-  AutoSizeToContent(CW, Pad + Px(108));
+  FitBody(CW, FShow.Top + FShow.Height);
 
   ActiveControl := FEdit;
   FEdit.SelectAll;
@@ -415,7 +527,7 @@ begin
   FMemo := TTyMemo.Create(Self);
   FMemo.Parent := Body;
   FMemo.Left := Pad;
-  FMemo.Top := Pad + Px(22);
+  FMemo.Top := Pad + Px(26);
   FMemo.Width := CW;
   FMemo.Height := Px(180);
   FMemo.Text := AComment;
@@ -427,7 +539,7 @@ begin
     AddButton(rsDlgOK, mrOk, True, False);
     AddButton(rsDlgCancel, mrCancel, False, True);
   end;
-  AutoSizeToContent(CW, Pad + Px(22) + Px(180) + Px(16));
+  FitBody(CW, FMemo.Top + FMemo.Height);
   if not AReadOnly then ActiveControl := FMemo;
 end;
 
@@ -458,12 +570,12 @@ begin
 
   Body := NewBody(Self);
   NewLabel(Body, rsDlgSearchQuery, Pad, Pad, CW, Px(cLabelH));
-  FQuery := NewEdit(Body, Pad, Pad + Px(22), CW, Px(cEditH));
+  FQuery := NewEdit(Body, Pad, Pad + Px(26), CW, Px(cEditH));
   FQuery.Text := AOptions.Query;
-  Y := Pad + Px(62);
+  Y := Pad + Px(76);
 
   NewLabel(Body, rsDlgSearchWhere, Pad, Y, Px(110), Px(cLabelH));
-  FScope := NewCombo(Body, Pad + Px(110), Y - Px(4), Px(200), Px(cComboH));
+  FScope := NewCombo(Body, Pad + Px(110), Y - Px(4), CW - Px(110), Px(cComboH));
   FScope.Items.Add(rsDlgSearchNames);
   FScope.Items.Add(rsDlgSearchContent);
   FScope.Items.Add(rsDlgSearchBoth);
@@ -473,10 +585,10 @@ begin
   else
     FScope.ItemIndex := 0;
   end;
-  Y := Y + Px(36);
+  Y := Y + Px(42);
 
   NewLabel(Body, rsDlgSearchMode, Pad, Y, Px(110), Px(cLabelH));
-  FMode := NewCombo(Body, Pad + Px(110), Y - Px(4), Px(200), Px(cComboH));
+  FMode := NewCombo(Body, Pad + Px(110), Y - Px(4), CW - Px(110), Px(cComboH));
   FMode.Items.Add(rsDlgSearchSubstring);
   FMode.Items.Add(rsDlgSearchWildcard);
   FMode.Items.Add(rsDlgSearchRegex);
@@ -486,15 +598,15 @@ begin
   else
     FMode.ItemIndex := 0;
   end;
-  Y := Y + Px(38);
+  Y := Y + Px(40);
 
-  FCase := NewCheckBox(Body, rsDlgSearchCase, Pad, Y, Px(200), Px(cCheckH));
+  FCase := NewCheckBox(Body, rsDlgSearchCase, Pad, Y, CW, Px(cCheckH));
   FCase.Checked := AOptions.CaseSensitive;
   Y := Y + Px(cCheckH);
 
   AddButton(rsDlgSearch, mrOk, True, False);
   AddButton(rsDlgCancel, mrCancel, False, True);
-  AutoSizeToContent(CW, Y + Px(8));
+  FitBody(CW, Y + Px(8));
   ActiveControl := FQuery;
 end;
 
@@ -523,6 +635,7 @@ constructor TTextPromptForm.Create(AOwner: TComponent; const ACaption, APrompt,
   ADefault: string);
 var
   Body: TTyPanel;
+  Prompt: TTyLabel;
   Pad, CW: Integer;
 begin
   inherited CreateNew(AOwner);
@@ -535,12 +648,12 @@ begin
   Pad := Px(cPad);
   CW := Px(360);
   Body := NewBody(Self);
-  NewLabel(Body, APrompt, Pad, Pad, CW, Px(cLabelH));
-  FEdit := NewEdit(Body, Pad, Pad + Px(24), CW, Px(cEditH));
+  Prompt := NewPrompt(Body, APrompt, Pad, Pad, CW);
+  FEdit := NewEdit(Body, Pad, Prompt.Top + Prompt.Height + Px(cGap), CW, Px(cEditH));
   FEdit.Text := ADefault;
   AddButton(rsDlgOK, mrOk, True, False);
   AddButton(rsDlgCancel, mrCancel, False, True);
-  AutoSizeToContent(CW, Pad + Px(24) + Px(cEditH) + Px(16));
+  FitBody(CW, FEdit.Top + FEdit.Height);
   ActiveControl := FEdit;
 end;
 
@@ -583,95 +696,118 @@ end;
   Extract
   --------------------------------------------------------------------------- }
 
-constructor TExtractDialogForm.Create(AOwner: TComponent;
-  ACount: Integer; const ADefaultDest: string; ANeedsPassword, APartial: Boolean);
+constructor TExtractDialogForm.Create(AOwner: TComponent; const AInfo: TExtractDialogInfo);
 var
-  Body: TTyPanel;
-  Pad, CW, Y: Integer;
-  I: Integer;
-  Labels: TStringArray;
+  Body, Card: TTyPanel;
+  Folder: TTyCharImage;
+  Pad, CW, Y, X, W: Integer;
+  L: TTyLabel;
+  DestLabel: string;
 begin
   inherited CreateNew(AOwner);
-  { A dialog must never scroll as a form: its custom title and button bars are
-    children, so one wheel tick over the surface would otherwise shift the whole
-    dialog content and push the buttons off screen. }
   AutoScroll := False;
   Caption := rsDlgExtractTitle;
   Position := poMainFormCenter;
+  FInfo := AInfo;
+  FPartial := FInfo.SelectionCount > 0;
   Pad := Px(cPad);
-  CW := Px(520);
-
+  CW := Px(464);
+  X := Pad + Px(108);
+  W := CW - Px(108);
+  Y := Pad;
   Body := NewBody(Self);
-  NewLabel(Body, Format(rsDlgExtractToFmt, [ACount]), Pad, Pad, CW, Px(cLabelH));
-  Y := Pad + Px(28);
-
-  { Shortcut destinations first: they are the common case, and choosing one
-    fills the path field below rather than replacing it. }
-  Labels := QuickDestinationLabels;
-  NewLabel(Body, rsDlgQuickDest, Pad, Y, Px(110), Px(cLabelH));
-  FQuick := NewCombo(Body, Pad + Px(110), Y - Px(4), Px(200), Px(cComboH));
-  FQuick.Items.Add(rsDlgChooseDest);
-  for I := 0 to High(Labels) do FQuick.Items.Add(Labels[I]);
-  FQuick.ItemIndex := 0;
-  FQuick.OnChange := @QuickChange;
-  Y := Y + Px(36);
-
-  FDest := NewEdit(Body, Pad, Y, Px(420), Px(cEditH));
-  FDest.Text := ADefaultDest;
-  NewBodyButton(Body, rsDlgChoose, Pad + Px(428), Y - Px(1),
-    Px(92), Px(cBodyBtnH), @BrowseClick);
-  Y := Y + Px(40);
-
-  { Two layout modes on one row, mutually exclusive: smart extraction decides
-    the nesting itself, a named folder always adds one. A partial selection
-    cannot be laid out by structure, so the smart box is disabled there. }
-  FPartial := APartial;
-  FSmartExtract := NewCheckBox(Body, rsDlgSmartExtract, Pad, Y, Px(150),
-    Px(cCheckH));
-  FSmartExtract.Checked := False;
-  FSmartExtract.Enabled := not APartial;
-  if APartial then
+  if FPartial then
   begin
-    FSmartExtract.Hint := rsDlgSmartExtractPartialHint;
-    FSmartExtract.ShowHint := True;
+    NewLabel(Body, rsScope, Pad, Y, Px(104), Px(32)).StyleOverride := 'color: alpha(var(--on-surface), 0.74);';
+    FSelected := NewBodyButton(Body, Format(rsSelectionFmt, [FInfo.SelectionCount]),
+      X, Y, W div 2 - Px(2), Px(32), @RangeClick);
+    FSelected.Name := 'ExtractSelected';
+    FWhole := NewBodyButton(Body, rsWholeArchive, X + W div 2 + Px(2), Y,
+      W div 2 - Px(2), Px(32), @RangeClick);
+    FWhole.Name := 'ExtractWhole';
+  end
+  else
+  begin
+    if FInfo.ArchiveName = '' then
+      L := NewLabel(Body, Format(rsRecentCountFmt, [FInfo.Count]), Pad, Y, CW, Px(32))
+    else
+      L := NewLabel(Body, FInfo.ArchiveName, Pad, Y, CW, Px(32));
+    L.AutoSize := False;
+    L.Hint := L.Caption;
+    L.EllipsisPosition := tepEndEllipsis;
+    L.ShowHint := True;
+    L.StyleOverride := 'font-weight: 600; font-size: 12px;';
   end;
-  FSmartExtract.OnChange := @ModeChange;
-  FSmartFolder := NewCheckBox(Body, rsDlgSmartFolder, Pad + Px(160), Y,
-    Px(360), Px(cCheckH));
-  FSmartFolder.Checked := False;
-  FSmartFolder.OnChange := @ModeChange;
-  Y := Y + Px(30);
-
-  NewLabel(Body, rsDlgOnConflict, Pad, Y + Px(4), Px(110), Px(cLabelH));
-  FConflict := NewCombo(Body, Pad + Px(110), Y, Px(240), Px(cComboH));
-  { The dialog can only promise a policy it can apply before the engine starts,
-    and the engine cannot stop and ask per file, so "ask" is not offered here:
-    the user is answering that question right now. }
+  Inc(Y, Px(45));
+  NewLabel(Body, rsDlgQuickDest, Pad, Y, Px(104), Px(32)).StyleOverride := 'color: alpha(var(--on-surface), 0.74);';
+  FQuick := NewCombo(Body, X, Y, W, Px(32));
+  FQuick.Name := 'QuickDestination';
+  FQuick.Items.Add(rsDlgChooseDest);
+  for DestLabel in QuickDestinationLabels do FQuick.Items.Add(DestLabel);
+  FQuick.OnChange := @QuickChange;
+  Inc(Y, Px(40));
+  FDest := NewEdit(Body, Pad, Y, CW - Px(100), Px(32));
+  if FInfo.InitialDest <> '' then FDest.Text := FInfo.InitialDest
+  else FDest.Text := FInfo.DefaultDest;
+  FDest.Name := 'Destination';
+  NewBodyButton(Body, rsDlgChoose, Pad + CW - Px(92), Y, Px(92), Px(32), @BrowseClick);
+  Inc(Y, Px(44));
+  NewLabel(Body, rsDlgOnConflict, Pad, Y, Px(104), Px(32)).StyleOverride := 'color: alpha(var(--on-surface), 0.74);';
+  FConflict := NewCombo(Body, X, Y, W, Px(32));
   FConflict.Items.Add(rsDlgConflictOverwrite);
   FConflict.Items.Add(rsDlgConflictSkip);
   FConflict.Items.Add(rsDlgConflictRename);
   FConflict.ItemIndex := 2;
-  Y := Y + Px(40);
+  Inc(Y, Px(48));
 
-  FDeleteAfter := NewCheckBox(Body, rsDlgDeleteArchiveAfter, Pad, Y,
-    Px(460), Px(cCheckH));
-  Y := Y + Px(30);
-  FOpenAfter := NewCheckBox(Body, rsDlgOpenAfter, Pad, Y, Px(420), Px(cCheckH));
-  Y := Y + Px(cCheckH);
-
-  if ANeedsPassword then
+  FSmartExtract := NewCheckBox(Body, rsDlgSmartExtract, Pad, Y, CW, Px(cCheckH));
+  FSmartExtract.Name := 'SmartExtract';
+  FSmartExtract.OnChange := @ModeChange;
+  Inc(Y, Px(32));
+  FSmartFolder := NewCheckBox(Body, rsDlgSmartFolder, Pad, Y, CW, Px(cCheckH));
+  FSmartFolder.Name := 'SmartFolder';
+  FSmartFolder.OnChange := @ModeChange;
+  Inc(Y, Px(32));
+  FOpenAfter := NewCheckBox(Body, rsDlgOpenAfter, Pad, Y, CW, Px(cCheckH));
+  FOpenAfter.Checked := FInfo.OpenAfter;
+  Inc(Y, Px(32));
+  FDeleteAfter := NewCheckBox(Body, rsDlgDeleteArchiveAfter, Pad, Y, CW, Px(cCheckH));
+  Inc(Y, Px(34));
+  if FInfo.NeedsPassword then
   begin
-    Inc(Y, Px(12));
     NewLabel(Body, rsDlgPasswordOptional, Pad, Y, CW, Px(cLabelH));
     FPw := NewEdit(Body, Pad, Y + Px(24), CW, Px(cEditH));
     FPw.PasswordChar := '*';
-    Inc(Y, Px(60));
+    Inc(Y, Px(62));
   end;
 
+  Card := TTyPanel.Create(Body);
+  Card.Name := 'SummaryCard';
+  Card.Parent := Body;
+  Card.Caption := '';
+  Card.StyleOverride := 'background: var(--surface-alt); border: 1px solid var(--border); border-radius: 11px;';
+  Card.SetBounds(Pad, Y, CW, Px(66));
+  Folder := TTyCharImage.Create(Card);
+  Folder.Parent := Card;
+  Folder.IconFont := TyLucideFont;
+  Folder.GlyphName := TyIconFolder;
+  Folder.GlyphColor := TyRGB(39, 138, 244);
+  Folder.GlyphSize := 30;
+  Folder.SetBounds(Px(14), Px(16), Px(34), Px(34));
+  FOutput := NewLabel(Card, '', Px(60), Px(7), CW - Px(74), Px(26));
+  FOutput.Name := 'OutputPath';
+  FOutput.AutoSize := False;
+  FOutput.ShowHint := True;
+  FOutput.EllipsisPosition := tepPathEllipsis;
+  FOutput.StyleOverride := 'font-size: 11px; font-weight: 600;';
+  FSummary := NewLabel(Card, '', Px(60), Px(33), CW - Px(74), Px(24));
+  FSummary.AutoSize := False;
+  FSummary.StyleOverride := NoteStyle;
+  FDest.OnChange := @DestinationChange;
+  RangeClick(FSelected);
   AddButton(rsDlgExtract, mrOk, True, False);
   AddButton(rsDlgCancel, mrCancel, False, True);
-  AutoSizeToContent(CW, Y + Px(8));
-
+  FitBody(CW, Y + Px(74));
   ActiveControl := FDest;
 end;
 
@@ -680,7 +816,7 @@ var
   Dir: string;
 begin
   Dir := FDest.Text;
-  if TySelectDirectory(rsDlgChooseDest, '', Dir) then FDest.Text := Dir;
+  if TzSelectDirectory(rsDlgChooseDest, Dir) then FDest.Text := Dir;
 end;
 
 procedure TExtractDialogForm.QuickChange(Sender: TObject);
@@ -689,18 +825,67 @@ var
 begin
   if FQuick.ItemIndex <= 0 then Exit;
   Dests := QuickDestinations;
-  if FQuick.ItemIndex - 1 > High(Dests) then Exit;
-  { An empty entry means "beside the archive". The dialog is not told where the
-    archive lives, so it leaves the field empty and the caller resolves that
-    choice against the archive it is processing. }
-  FDest.Text := Dests[FQuick.ItemIndex - 1];
+  if FQuick.ItemIndex > Length(Dests) then Exit;
+  if Dests[FQuick.ItemIndex - 1] = '' then FDest.Text := FInfo.DefaultDest
+  else FDest.Text := Dests[FQuick.ItemIndex - 1];
+end;
+
+procedure TExtractDialogForm.RangeClick(Sender: TObject);
+begin
+  FPartial := (FSelected <> nil) and (Sender = FSelected);
+  if FSelected <> nil then
+  begin
+    FSelected.StyleClass := 'range';
+    FWhole.StyleClass := 'range';
+    if FPartial then FSelected.StyleClass := 'chosen'
+    else FWhole.StyleClass := 'chosen';
+  end;
+  if FPartial then FSmartExtract.Checked := False;
+  FSmartExtract.ShowHint := FPartial;
+  FSmartExtract.Hint := rsDlgSmartExtractPartialHint;
+  ModeChange(nil);
 end;
 
 procedure TExtractDialogForm.ModeChange(Sender: TObject);
 begin
-  { The two layout choices are alternatives, not switches that add up. }
   FSmartFolder.Enabled := not FSmartExtract.Checked;
   FSmartExtract.Enabled := (not FPartial) and (not FSmartFolder.Checked);
+  { The planner needs the archive entries once, never on each path keystroke. }
+  if FSmartExtract.Checked and not FPlanned and (FInfo.ArchiveName <> '') then
+  begin
+    FLayout := TzSmartPlan(FInfo.ArchiveName, '', FInfo.Entries).Layout;
+    FPlanned := True;
+  end;
+  DestinationChange(nil);
+end;
+
+procedure TExtractDialogForm.DestinationChange(Sender: TObject);
+var
+  O: TExtractOptions;
+  Path: string;
+  Dests: TStringArray;
+  I: Integer;
+begin
+  O := GetOptions;
+  if O.Destination = '' then O.Destination := FInfo.DefaultDest;
+  Dests := QuickDestinations;
+  FQuick.ItemIndex := 0;
+  for I := 0 to High(Dests) do
+    if O.Destination = Dests[I] then FQuick.ItemIndex := I + 1;
+  if O.Destination = FInfo.DefaultDest then FQuick.ItemIndex := Length(Dests);
+  if O.SmartExtract then O.SmartFolder := FLayout = slChildFolder;
+  Path := ExcludeTrailingPathDelimiter(ResolveExtractDir(FInfo.ArchiveName, O));
+  if Path = '' then Path := PathDelim;
+  FOutput.Hint := Path;
+  FOutput.Caption := MinimizeName(Path, Canvas, FOutput.Width - Px(8));
+  if FInfo.ArchiveName = '' then
+    FSummary.Caption := Format(rsRecentCountFmt, [FInfo.Count])
+  else if FPartial then
+    FSummary.Caption := Format(rsOutputFmt, [FInfo.SelectionCount, TzFormatSize(FInfo.SelectedBytes)])
+  else if O.SmartExtract and (FLayout = slNothing) then
+    FSummary.Caption := rsStatusNoExtractableEntries
+  else
+    FSummary.Caption := Format(rsOutputFmt, [FInfo.Count, TzFormatSize(FInfo.TotalBytes)]);
 end;
 
 function TExtractDialogForm.GetOptions: TExtractOptions;
@@ -720,17 +905,16 @@ begin
   if FPw <> nil then Result.Password := FPw.Text;
 end;
 
-function ShowExtractDialog(AOwner: TForm;
-  ACount: Integer; const ADefaultDest: string; ANeedsPassword, APartial: Boolean;
-  out AOptions: TExtractOptions): Boolean;
+function ShowExtractDialog(AOwner: TForm; const AInfo: TExtractDialogInfo;
+  out AOptions: TExtractOptions; out APartial: Boolean): Boolean;
 var
   D: TExtractDialogForm;
 begin
   AOptions := Default(TExtractOptions);
-  D := TExtractDialogForm.Create(AOwner, ACount, ADefaultDest, ANeedsPassword,
-    APartial);
+  D := TExtractDialogForm.Create(AOwner, AInfo);
   try
     Result := D.ShowModal = mrOk;
+    APartial := D.Partial;
     if Result then AOptions := D.Options;
   finally D.Free; end;
 end;
@@ -748,6 +932,7 @@ constructor TSmartConflictForm.Create(AOwner: TComponent;
   const AArchiveName, ADest: string);
 var
   Body: TTyPanel;
+  Prompt: TTyLabel;
   Pad, CW: Integer;
 begin
   inherited CreateNew(AOwner);
@@ -757,15 +942,14 @@ begin
   Pad := Px(cPad);
   CW := Px(420);
   Body := NewBody(Self);
-  NewLabel(Body, Format(rsDlgSmartConflictFmt, [AArchiveName, ADest]), Pad, Pad,
-    CW, Px(cLabelH) * 2);
+  Prompt := NewPrompt(Body, Format(rsDlgSmartConflictFmt, [AArchiveName, ADest]), Pad, Pad, CW);
   AddButton(rsDlgConflictOverwrite, mrYes, False, False);
   { Return defaults to keeping both, matching the extract dialog's own default
     conflict policy: a stray Enter must not overwrite files. }
   AddButton(rsDlgConflictRename, mrNo, True, False);
   AddButton(rsDlgConflictSkip, mrIgnore, False, False);
   AddButton(rsDlgCancel, mrCancel, False, True);
-  AutoSizeToContent(CW, Pad + Px(cLabelH) * 2 + Px(16));
+  FitBody(CW, Prompt.Top + Prompt.Height);
 end;
 
 function ShowSmartConflictDialog(AOwner: TForm;
@@ -823,7 +1007,7 @@ constructor TNewArchiveDialog.Create(AOwner: TComponent; ASourceCount: Integer;
 var
   Body, Page: TTyPanel;
   Tabs: TTyPageControl;
-  Pad, CW, Y: Integer;
+  Pad, CW, Y, LabelW: Integer;
   G: TFormatInfo;
   Pref: string;
   I: Integer;
@@ -837,7 +1021,8 @@ begin
   Position := poMainFormCenter;
   FSourceCount := ASourceCount;
   Pad := Px(cPad);
-  CW := Px(500);
+  CW := Px(552);
+  LabelW := Px(156);
 
   Body := NewBody(Self);
 
@@ -850,24 +1035,24 @@ begin
     control's width -- was placed against a margin of 52 instead of 16, which
     shifted the whole page right and pushed its right edge out of the window. }
   Y := Pad;
-  NewLabel(Body, rsDlgPreset, Pad, Y, Px(80), Px(cLabelH));
-  FPreset := NewCombo(Body, Pad + Px(80), Y - Px(4), Px(200), Px(cComboH));
+  NewLabel(Body, rsDlgPreset, Pad, Y + Px(5), Px(96), Px(cLabelH));
+  FPreset := NewCombo(Body, Pad + Px(96), Y, CW - Px(264), Px(cComboH));
   FPreset.OnChange := @PresetChange;
-  NewBodyButton(Body, rsDlgSavePreset, Pad + Px(288), Y - Px(5),
-    Px(150), Px(cBodyBtnH), @SavePresetClick);
+  NewBodyButton(Body, rsDlgSavePreset, Pad + CW - Px(160), Y,
+    Px(160), Px(cBodyBtnH), @SavePresetClick);
   FPresets := LoadPresetsFromApp;
   RefreshPresetCombo;
-  Y := Y + Px(36);
+  Y := Y + Px(44);
 
   { The archive name and format sit ABOVE the tabs, as in WinRAR: they decide
     which of the tab's controls are meaningful at all. }
   NewLabel(Body, rsDlgArchivePath, Pad, Y, CW, Px(cLabelH));
-  FPath := NewEdit(Body, Pad, Y + Px(22), CW - Px(96), Px(cEditH));
+  FPath := NewEdit(Body, Pad, Y + Px(26), CW - Px(96), Px(cEditH));
   FPath.Text := ADefaultPath;
-  NewBodyButton(Body, rsDlgChoose, Pad + CW - Px(88), Y + Px(21),
+  NewBodyButton(Body, rsDlgChoose, Pad + CW - Px(88), Y + Px(26),
     Px(88), Px(cBodyBtnH), @BrowseClick);
-  NewLabel(Body, rsDlgFormat, Pad, Y + Px(60), Px(120), Px(cLabelH));
-  FFormat := NewCombo(Body, Pad + Px(96), Y + Px(56), Px(180), Px(cComboH));
+  NewLabel(Body, rsDlgFormat, Pad, Y + Px(74), Px(96), Px(cLabelH));
+  FFormat := NewCombo(Body, Pad + Px(96), Y + Px(69), CW - Px(264), Px(cComboH));
   { Order by how often the format is actually chosen, not alphabetically: 7z and
     zip are what nearly every archive is, and burying them between "bzip2" and
     "gzip" in an alphabetical list makes the common case the slow one. Anything
@@ -883,12 +1068,9 @@ begin
   Tabs := TTyPageControl.Create(Body);
   Tabs.Parent := Body;
   Tabs.Left := Pad;
-  Tabs.Top := Y + Px(96);
-  { ClientWidth is CW + 32 (see AutoSizeToContent), and the tabs start at Pad, so
-    the width has to leave that same margin on the right: at full CW the control
-    ran past the window edge and its right side was clipped. }
-  Tabs.Width := CW - Pad;
-  Tabs.Height := Px(300);
+  Tabs.Top := Y + Px(116);
+  Tabs.Width := CW;
+  Tabs.Height := Px(316);
 
   { ---------------- tab 1: 常规 ----------------
     Ordered by how often the option is used, and with the always-present ones
@@ -899,10 +1081,9 @@ begin
   Y := Pad;
 
   FDeleteAfter := NewCheckBox(Page, rsDlgDeleteAfter, Pad, Y, Px(280), Px(cCheckH));
-  Y := Y + Px(34);
 
-  FLblLevel := NewLabel(Page, rsDlgLevel, Pad, Y, Px(110), Px(cLabelH));
-  FLevel := NewCombo(Page, Pad + Px(110), Y - Px(4), Px(160), Px(cComboH));
+  FLblLevel := NewLabel(Page, rsDlgLevel, Pad, Y, LabelW, Px(cLabelH));
+  FLevel := NewCombo(Page, Pad + LabelW, Y - Px(4), Px(220), Px(cComboH));
   FLevel.Items.Add(rsDlgLevelStore);
   FLevel.Items.Add(rsDlgLevelFastest);
   FLevel.Items.Add(rsDlgLevelFast);
@@ -915,20 +1096,17 @@ begin
   Assert(FLevel.Items.Count = Length(CreateLevels),
     'level choices and CreateLevels[] disagree');
   FLevel.OnChange := @MethodChange;
-  Y := Y + Px(36);
 
-  FLblMethod := NewLabel(Page, rsDlgMethod, Pad, Y, Px(110), Px(cLabelH));
-  FMethod := NewCombo(Page, Pad + Px(110), Y - Px(4), Px(160), Px(cComboH));
+  FLblMethod := NewLabel(Page, rsDlgMethod, Pad, Y, LabelW, Px(cLabelH));
+  FMethod := NewCombo(Page, Pad + LabelW, Y - Px(4), Px(220), Px(cComboH));
   FMethod.OnChange := @MethodChange;
-  Y := Y + Px(36);
 
   FChkSolid := NewCheckBox(Page, rsDlgSolid, Pad, Y, Px(200), Px(cCheckH));
   FChkSolid.Checked := True;
   FSolid := FChkSolid;
-  Y := Y + Px(34);
 
-  FLblVolume := NewLabel(Page, rsDlgSplitVolume, Pad, Y, Px(110), Px(cLabelH));
-  FVolume := NewCombo(Page, Pad + Px(110), Y - Px(4), Px(160), Px(cComboH));
+  FLblVolume := NewLabel(Page, rsDlgSplitVolume, Pad, Y, LabelW, Px(cLabelH));
+  FVolume := NewCombo(Page, Pad + LabelW, Y - Px(4), Px(220), Px(cComboH));
   for I := 0 to High(CreateVolumeLabels) do
     if I = 0 then FVolume.Items.Add(rsDlgSingleFile)
     else FVolume.Items.Add(CreateVolumeLabels[I]);
@@ -937,14 +1115,13 @@ begin
     read past its end at create time. }
   Assert(FVolume.Items.Count = Length(CreateVolumeSizes),
     'volume choices and CreateVolumeSizes[] disagree');
-  Y := Y + Px(36);
 
   { ZIP entry-name encoding belongs on the general page, not under encryption:
     it is about how NAMES are stored, and it matters whether or not a password
     is set. Reading order groups it with the other "what goes in the file"
     choices above it. }
-  FLblCodepage := NewLabel(Page, rsDlgCodepage, Pad, Y, Px(110), Px(cLabelH));
-  FCodepage := NewCombo(Page, Pad + Px(110), Y - Px(4), Px(240), Px(cComboH));
+  FLblCodepage := NewLabel(Page, rsDlgCodepage, Pad, Y, LabelW, Px(cLabelH));
+  FCodepage := NewCombo(Page, Pad + LabelW, Y - Px(4), CW - 2 * Pad - LabelW, Px(cComboH));
   { The same list the settings page and the View menu use, so an encoding is
     never offered in one place and missing from another. Row 0 keeps its own
     label: for writing, "auto" means plain UTF-8 (the historical default),
@@ -955,33 +1132,33 @@ begin
     'codepage choices and NameEncodings[] disagree');
 
   FCodepage.ItemIndex := 0;
-  Y := Y + Px(30);
-  FLblCpNote := NewLabel(Page, rsDlgCpNote, Pad, Y, CW - Px(2 * cPad), Px(cLabelH));
+  FLblCpNote := NewLabel(Page, rsDlgCpNote, Pad, Y, CW - 2 * Pad, Px(44));
+  FLblCpNote.WordWrap := True;
+  FLblCpNote.StyleOverride := NoteStyle;
 
   { ---------------- tab 2: 加密 ---------------- }
   Page := NewTabPage(Tabs, rsDlgTabEncrypt);
   Y := Pad;
-  NewLabel(Page, rsDlgPasswordLabel, Pad, Y, Px(110), Px(cLabelH));
-  FPassword := NewEdit(Page, Pad + Px(110), Y - Px(4), Px(200), Px(cEditH));
+  NewLabel(Page, rsDlgPasswordLabel, Pad, Y, LabelW, Px(cLabelH));
+  FPassword := NewEdit(Page, Pad + LabelW, Y - Px(4), CW - 2 * Pad - LabelW, Px(cEditH));
   FPassword.PasswordChar := '*';
   FPassword.OnChange := @PasswordChange;
-  Y := Y + Px(36);
-  NewLabel(Page, rsDlgPassword2, Pad, Y, Px(110), Px(cLabelH));
-  FPassword2 := NewEdit(Page, Pad + Px(110), Y - Px(4), Px(200), Px(cEditH));
+  Y := Y + Px(40);
+  NewLabel(Page, rsDlgPassword2, Pad, Y, LabelW, Px(cLabelH));
+  FPassword2 := NewEdit(Page, Pad + LabelW, Y - Px(4), CW - 2 * Pad - LabelW, Px(cEditH));
   FPassword2.PasswordChar := '*';
   FPassword2.OnChange := @PasswordChange;
   Y := Y + Px(40);
-  FShowPassword := NewCheckBox(Page, rsDlgShowPassword, Pad + Px(110), Y,
+  FShowPassword := NewCheckBox(Page, rsDlgShowPassword, Pad + LabelW, Y,
     Px(200), Px(cCheckH));
   FShowPassword.OnChange := @ShowPasswordChange;
   Y := Y + Px(34);
-  FEncryptNames := NewCheckBox(Page, rsDlgEncryptNames, Pad + Px(110), Y,
+  FEncryptNames := NewCheckBox(Page, rsDlgEncryptNames, Pad + LabelW, Y,
     Px(300), Px(cCheckH));
-  Y := Y + Px(30);
-  FAES := NewCheckBox(Page, rsDlgAES256, Pad + Px(110), Y, Px(300), Px(cCheckH));
-  Y := Y + Px(30);
-  NewLabel(Page, rsDlgEncryptNote, Pad + Px(110), Y, CW - Px(2 * cPad) - Px(110),
-    Px(cLabelH));
+  FAES := NewCheckBox(Page, rsDlgAES256, Pad + LabelW, Y, Px(300), Px(cCheckH));
+  FEncryptNote := NewLabel(Page, rsDlgEncryptNote, Pad + LabelW, Y, CW - 2 * Pad - LabelW, Px(44));
+  FEncryptNote.WordWrap := True;
+  FEncryptNote.StyleOverride := NoteStyle;
 
   { ---------------- tab 3: 高级 ----------------
     Threads first: almost every format has them, and starting with it keeps the
@@ -990,10 +1167,10 @@ begin
   Page := NewTabPage(Tabs, rsDlgTabAdvanced);
   Y := Pad;
 
-  FLblThreads := NewLabel(Page, rsDlgThreads, Pad, Y, Px(110), Px(cLabelH));
+  FLblThreads := NewLabel(Page, rsDlgThreads, Pad, Y, LabelW, Px(cLabelH));
   FThreads := TTySpinEdit.Create(Page);
   FThreads.Parent := Page;
-  FThreads.Left := Pad + Px(110);
+  FThreads.Left := Pad + LabelW;
   FThreads.Top := Y - Px(4);
   FThreads.Width := Px(90);
   FThreads.Height := Px(cEditH);
@@ -1001,56 +1178,57 @@ begin
   FThreads.MaxValue := 64;
   FThreads.Value := 0;
   FThreads.OnChange := @MethodChange;
-  FLblThreadsAuto := NewLabel(Page, rsDlgThreadsAuto, Pad + Px(208), Y,
+  FLblThreadsAuto := NewLabel(Page, rsDlgThreadsAuto, Pad + LabelW + Px(100), Y,
     Px(200), Px(cLabelH));
-  Y := Y + Px(36);
 
-  FLblDict := NewLabel(Page, rsDlgDictSize, Pad, Y, Px(110), Px(cLabelH));
-  FDict := NewCombo(Page, Pad + Px(110), Y - Px(4), Px(160), Px(cComboH));
+  FLblDict := NewLabel(Page, rsDlgDictSize, Pad, Y, LabelW, Px(cLabelH));
+  FDict := NewCombo(Page, Pad + LabelW, Y - Px(4), Px(220), Px(cComboH));
   for I := 0 to High(CreateDictSizes) do
     FDict.Items.Add(TzDictPresetText(I));
   FDict.ItemIndex := 4;
   FDict.OnChange := @MethodChange;
-  Y := Y + Px(36);
 
-  FLblMatch := NewLabel(Page, rsDlgMatchFinder, Pad, Y, Px(110), Px(cLabelH));
-  FMatchFinder := NewCombo(Page, Pad + Px(110), Y - Px(4), Px(120), Px(cComboH));
+  FLblMatch := NewLabel(Page, rsDlgMatchFinder, Pad, Y, LabelW, Px(cLabelH));
+  FMatchFinder := NewCombo(Page, Pad + LabelW, Y - Px(4), Px(120), Px(cComboH));
   FMatchFinder.Items.Add('bt4');
   FMatchFinder.Items.Add('bt3');
   FMatchFinder.Items.Add('bt2');
   FMatchFinder.Items.Add('hc4');
   FMatchFinder.ItemIndex := 0;
-  Y := Y + Px(36);
 
-  FLblWord := NewLabel(Page, rsDlgWordSize, Pad, Y, Px(110), Px(cLabelH));
-  FWordSize := NewCombo(Page, Pad + Px(110), Y - Px(4), Px(120), Px(cComboH));
+  FLblWord := NewLabel(Page, rsDlgWordSize, Pad, Y, LabelW, Px(cLabelH));
+  FWordSize := NewCombo(Page, Pad + LabelW, Y - Px(4), Px(120), Px(cComboH));
   FWordSize.Items.Add('16');
   FWordSize.Items.Add('32');
   FWordSize.Items.Add('64');
   FWordSize.Items.Add('128');
   FWordSize.Items.Add('256');
   FWordSize.ItemIndex := 2;
-  Y := Y + Px(36);
 
-  FLblPasses := NewLabel(Page, rsDlgPasses, Pad, Y, Px(110), Px(cLabelH));
+  FLblPasses := NewLabel(Page, rsDlgPasses, Pad, Y, LabelW, Px(cLabelH));
   FPasses := TTySpinEdit.Create(Page);
   FPasses.Parent := Page;
-  FPasses.Left := Pad + Px(110);
+  FPasses.Left := Pad + LabelW;
   FPasses.Top := Y - Px(4);
   FPasses.Width := Px(90);
   FPasses.Height := Px(cEditH);
   FPasses.MinValue := 1;
   FPasses.MaxValue := 256;
   FPasses.Value := 32;
-  Y := Y + Px(40);
-  FMemLabel := NewLabel(Page, '', Pad, Y, CW - Px(2 * cPad), Px(cLabelH));
+  FMemLabel := NewLabel(Page, '', Pad, Y, CW - 2 * Pad, Px(44));
+  FMemLabel.WordWrap := True;
+  FMemLabel.StyleOverride := 'font-size: 10px;';
 
   { ---------------- tab 4: 参数 ---------------- }
   Page := NewTabPage(Tabs, rsDlgTabOptions);
   Y := Pad;
-  NewLabel(Page, rsDlgExtraLabel, Pad, Y, Px(110), Px(cLabelH));
-  FExtra := NewEdit(Page, Pad, Y + Px(22), CW - Px(2 * cPad), Px(cEditH));
-  NewLabel(Page, rsDlgExtraHint, Pad, Y + Px(58), CW - Px(2 * cPad), Px(cLabelH * 3));
+  NewLabel(Page, rsDlgExtraLabel, Pad, Y, CW - 2 * Pad, Px(cLabelH));
+  FExtra := NewEdit(Page, Pad, Y + Px(26), CW - 2 * Pad, Px(cEditH));
+  with NewLabel(Page, rsDlgExtraHint, Pad, Y + Px(66), CW - 2 * Pad, Px(88)) do
+  begin
+    WordWrap := True;
+    StyleOverride := NoteStyle;
+  end;
 
   FFormat.ItemIndex := 0;
   for I := 0 to FFormat.Items.Count - 1 do
@@ -1066,7 +1244,7 @@ begin
 
   AddButton(rsDlgOK, mrOk, True, False);
   AddButton(rsDlgCancel, mrCancel, False, True);
-  AutoSizeToContent(CW, Tabs.Top + Tabs.Height);
+  FitBody(CW, Tabs.Top + Tabs.Height);
 end;
 
 { Fill the preset combo. Slot 0 is always "none"; the saved presets follow. }
@@ -1165,12 +1343,12 @@ begin
   if PresetName = '' then Exit;
   if PutPreset(FPresets, PresetName, Settings) < 0 then
   begin
-    TyMessageDlg(rsErrPresetSlotsFull, mtError, [mbOK]);
+    TzMessageDlg(rsErrPresetSlotsFull, mtError, [mbOK]);
     Exit;
   end;
   SavePresetsToApp(FPresets);
   RefreshPresetCombo;
-  TyMessageDlg(Format(rsDlgPresetSavedFmt, [PresetName]), mtInformation, [mbOK]);
+  TzMessageDlg(Format(rsDlgPresetSavedFmt, [PresetName]), mtInformation, [mbOK]);
 end;
 
 function TNewArchiveDialog.CurrentFormat: string;
@@ -1184,7 +1362,7 @@ end;
 procedure TNewArchiveDialog.BrowseClick(Sender: TObject);
 var
   P, Ext: string;
-  D: TTySaveDialog;
+  D: TZipSaveDialog;
 begin
   P := Trim(FPath.Text);
   Ext := TzCreateExtForSources(CurrentFormat, FSourceCount, TzLoadFormats);
@@ -1193,14 +1371,14 @@ begin
     native way to name and place a new file. The old code reused the folder
     chooser and also rooted its tree at the current folder, so only that subtree
     was reachable (ticket 47). }
-  D := TTySaveDialog.Create(Self);
+  D := TZipSaveDialog.Create(Self);
   try
     D.Title := rsDlgSaveAs;
     if Ext <> '' then
-      D.Filter := Format('%s (*.%s)|*.%s|All files (*.*)|*.*',
+      D.Filter := Format('%s (*.%s)|*.%s|' + rsAllFilesFilter,
         [CurrentFormat, Ext, Ext])
     else
-      D.Filter := 'All files (*.*)|*.*';
+      D.Filter := rsAllFilesFilter;
     D.DefaultExt := Ext;
     D.FileName := ExtractFileName(P);
     D.InitialDir := ExtractFileDir(P);
@@ -1252,30 +1430,46 @@ var
   Fmt, M: string;
   HasPw: Boolean;
   IsPpmd, IsLzma, IsPasses: Boolean;
-  J: Integer;
+  J, Y: Integer;
+
+  { Visibility and position change together when a format drops a row. }
+  procedure OptionRow(ALabel: TTyLabel; AField: TControl; AVisible: Boolean);
+  begin
+    ALabel.Visible := AVisible;
+    AField.Visible := AVisible;
+    if not AVisible then Exit;
+    ALabel.Top := Y;
+    AField.Top := Y - Px(4);
+    Inc(Y, Px(40));
+  end;
+
+  procedure CheckRow(AField: TTyCheckBox; AVisible: Boolean);
+  begin
+    AField.Visible := AVisible;
+    if not AVisible then Exit;
+    AField.Top := Y;
+    Inc(Y, Px(34));
+  end;
+
 begin
   Fmt := CurrentFormat;
   Caps := TzFormatCaps(Fmt);
   HasPw := Trim(FPassword.Text) <> '';
 
-  { --- first tab --- }
-  FLblLevel.Visible := Caps.HasLevel;
-  FLevel.Visible := Caps.HasLevel;
-  FLblMethod.Visible := Caps.HasMethod;
-  FMethod.Visible := Caps.HasMethod;
-  FChkSolid.Visible := Caps.HasSolid;
-  FLblVolume.Visible := Caps.HasVolume;
-  FVolume.Visible := Caps.HasVolume;
-  FDeleteAfter.Visible := True;
-
-  { --- second tab --- }
-  FLblCodepage.Visible := Caps.HasCodePage;
-  FCodepage.Visible := Caps.HasCodePage;
-  { The explanation belongs to the control it explains: on wim or tar there is
-    no encoding choice, so a sentence about entry names would be noise. }
+  Y := Px(cPad);
+  CheckRow(FDeleteAfter, True);
+  OptionRow(FLblLevel, FLevel, Caps.HasLevel);
+  OptionRow(FLblMethod, FMethod, Caps.HasMethod);
+  CheckRow(FChkSolid, Caps.HasSolid);
+  OptionRow(FLblVolume, FVolume, Caps.HasVolume);
+  OptionRow(FLblCodepage, FCodepage, Caps.HasCodePage);
   FLblCpNote.Visible := Caps.HasCodePage;
-  FEncryptNames.Visible := Caps.HasEncryptNames and HasPw;
-  FAES.Visible := Caps.HasAES and HasPw;
+  FLblCpNote.Top := Y - Px(6);
+
+  Y := FShowPassword.Top + Px(34);
+  CheckRow(FEncryptNames, Caps.HasEncryptNames and HasPw);
+  CheckRow(FAES, Caps.HasAES and HasPw);
+  FEncryptNote.Top := Y;
   if not HasPw then
   begin
     FEncryptNames.Checked := False;
@@ -1334,22 +1528,17 @@ begin
   IsPpmd := Caps.HasMethod and SameText(M, 'PPMd');
   IsLzma := Caps.HasMethod and (SameText(M, 'LZMA') or SameText(M, 'LZMA2'));
 
-  { --- third tab --- }
-  FLblDict.Visible := Caps.HasDictionary and IsLzma;
-  FDict.Visible := Caps.HasDictionary and IsLzma;
-  FLblMatch.Visible := Caps.HasDictionary and IsLzma;
-  FMatchFinder.Visible := Caps.HasDictionary and IsLzma;
-  FLblWord.Visible := Caps.HasWordSize and IsPpmd;
-  FWordSize.Visible := Caps.HasWordSize and IsPpmd;
+  Y := Px(cPad);
+  OptionRow(FLblThreads, FThreads, Caps.HasLevel);
+  FLblThreadsAuto.Visible := Caps.HasLevel;
+  OptionRow(FLblDict, FDict, Caps.HasDictionary and IsLzma);
+  OptionRow(FLblMatch, FMatchFinder, Caps.HasDictionary and IsLzma);
+  OptionRow(FLblWord, FWordSize, Caps.HasWordSize and IsPpmd);
   { Passes exist for BZip2 and Deflate only; LZMA/LZMA2 reject the property and
       fail the whole create, so the row must not appear for them. }
   IsPasses := Caps.HasMethod and (SameText(M, 'BZip2') or SameText(M, 'Deflate'));
-  FLblPasses.Visible := IsPasses;
-  FPasses.Visible := IsPasses;
-  FLblThreads.Visible := Caps.HasLevel;
-  FLblThreadsAuto.Visible := Caps.HasLevel;
-  FThreads.Visible := Caps.HasLevel;
-
+  OptionRow(FLblPasses, FPasses, IsPasses);
+  FMemLabel.Top := Y;
   UpdateMemoryLabel;
 end;
 
@@ -1488,7 +1677,7 @@ end;
 constructor TSettingsForm.Create(AOwner: TComponent; const ASettings: TAppSettings;
   const AIconCacheDir: string);
 var
-  Body: TTyPanel;
+  Body, Options: TTyPanel;
   Pad, CW: Integer;
   N: TStringArray;
   I, Idx: Integer;
@@ -1504,13 +1693,13 @@ begin
   Caption := rsDlgSettings;
   Position := poMainFormCenter;
   Pad := Px(cPad);
-  CW := Px(520);
+  CW := Px(560);
 
   Body := NewBody(Self);
 
   { Theme }
-  NewLabel(Body, rsDlgTheme, Pad, Pad, Px(240), Px(cLabelH));
-  FTheme := NewCombo(Body, Pad, Pad + Px(20), Px(240), Px(cComboH));
+  NewLabel(Body, rsDlgTheme, Pad, Pad, Px(180), Px(cLabelH));
+  FTheme := NewCombo(Body, Pad, Pad + Px(26), Px(180), Px(cComboH));
   N := TyBuiltinThemeNames;
   for I := 0 to High(N) do FTheme.Items.Add(N[I]);
   Idx := FTheme.Items.IndexOf(ASettings.ThemeName);
@@ -1518,8 +1707,8 @@ begin
   else if FTheme.Items.Count > 0 then FTheme.ItemIndex := 0;
 
   { Appearance }
-  NewLabel(Body, rsDlgMode, Pad + Px(256), Pad, Px(240), Px(cLabelH));
-  FMode := NewCombo(Body, Pad + Px(256), Pad + Px(20), Px(140), Px(cComboH));
+  NewLabel(Body, rsDlgMode, Pad + Px(190), Pad, Px(180), Px(cLabelH));
+  FMode := NewCombo(Body, Pad + Px(190), Pad + Px(26), Px(180), Px(cComboH));
   FMode.Items.Add(rsDlgSystemDefault);
   FMode.Items.Add(rsDlgLight);
   FMode.Items.Add(rsDlgDark);
@@ -1528,9 +1717,9 @@ begin
   else FMode.ItemIndex := 0;
 
   { Language -- choices and ids come from tzip.i18n; keep the ids in step. }
-  NewLabel(Body, rsDlgLanguage, Pad, Pad + Px(60), Px(240), Px(cLabelH));
+  NewLabel(Body, rsDlgLanguage, Pad + Px(380), Pad, Px(180), Px(cLabelH));
   FLanguageIds := TStringList.Create;
-  FLanguage := NewCombo(Body, Pad, Pad + Px(80), Px(240), Px(cComboH));
+  FLanguage := NewCombo(Body, Pad + Px(380), Pad + Px(26), Px(180), Px(cComboH));
   TzLanguageChoices(FLanguage.Items, FLanguageIds);
   Lang := ASettings.Language;
   if Trim(Lang) = '' then Lang := LanguageSystem;
@@ -1539,52 +1728,63 @@ begin
   FLanguage.ItemIndex := Idx;
 
   { Restart note }
-  NewLabel(Body, rsDlgLanguageRestart, Pad, Pad + Px(116), CW, Px(36)).WordWrap := True;
+  NewLabel(Body, rsDlgLanguageRestart, Pad, Pad + Px(64), CW, Px(cLabelH)).StyleOverride := NoteStyle;
 
-  FHidden := NewCheckBox(Body, rsDlgShowHidden, Pad, Pad + Px(160),
-    Px(420), Px(cCheckH));
+  Options := TTyPanel.Create(Body);
+  Options.Parent := Body;
+  Options.Caption := '';
+  Options.StyleOverride := 'background: var(--surface-alt); border: none; border-radius: 10px;';
+  Options.SetBounds(Pad, Pad + Px(100), CW, Px(144));
+
+  FHidden := NewCheckBox(Options, rsDlgShowHidden, Px(12), Px(10),
+    CW - Px(24), Px(cCheckH));
   FHidden.Checked := ASettings.ShowHidden;
 
-  FFoldersFirst := NewCheckBox(Body, rsDlgFoldersFirst, Pad, Pad + Px(188),
-    Px(420), Px(cCheckH));
+  FFoldersFirst := NewCheckBox(Options, rsDlgFoldersFirst, Px(12), Px(42),
+    CW - Px(24), Px(cCheckH));
   FFoldersFirst.Checked := ASettings.FoldersFirst;
 
-  FConfirm := NewCheckBox(Body, rsDlgConfirmDelete, Pad, Pad + Px(216),
-    Px(420), Px(cCheckH));
+  FConfirm := NewCheckBox(Options, rsDlgConfirmDelete, Px(12), Px(74),
+    CW - Px(24), Px(cCheckH));
   FConfirm.Checked := ASettings.ConfirmDelete;
 
-  FOpenAfter := NewCheckBox(Body, rsDlgOpenAfterExtract, Pad, Pad + Px(244),
-    Px(420), Px(cCheckH));
+  FOpenAfter := NewCheckBox(Options, rsDlgOpenAfterExtract, Px(12), Px(106),
+    CW - Px(24), Px(cCheckH));
   FOpenAfter.Checked := ASettings.OpenAfterExtract;
 
-  NewLabel(Body, rsDlgDefaultExtractDir, Pad, Pad + Px(280), Px(300), Px(cLabelH));
-  FExtractDir := NewEdit(Body, Pad, Pad + Px(300), Px(420), Px(cEditH));
+  NewLabel(Body, rsDlgDefaultExtractDir, Pad, Pad + Px(260), CW, Px(cLabelH));
+  FExtractDir := NewEdit(Body, Pad, Pad + Px(286), CW - Px(104), Px(cEditH));
   FExtractDir.Text := ASettings.DefaultExtractDir;
-  NewBodyButton(Body, rsDlgChoose, Pad + Px(428), Pad + Px(299),
-    Px(92), Px(cBodyBtnH), @BrowseClick);
+  NewBodyButton(Body, rsDlgChoose, Pad + CW - Px(96), Pad + Px(286),
+    Px(96), Px(cBodyBtnH), @BrowseClick);
 
   { ZIP name encoding default. Only names without the UTF-8 flag are affected;
     the note says so, because this is a fallback rather than a forced encoding. }
-  NewLabel(Body, rsDlgNameEncoding, Pad, Pad + Px(340), Px(300), Px(cLabelH));
+  NewLabel(Body, rsDlgNameEncoding, Pad, Pad + Px(332), CW, Px(cLabelH));
   FNameEncodingIds := TStringList.Create;
-  FNameEncoding := NewCombo(Body, Pad, Pad + Px(360), Px(260), Px(cComboH));
+  FNameEncoding := NewCombo(Body, Pad, Pad + Px(358), CW, Px(cComboH));
   TzNameEncodingChoices(FNameEncoding.Items, FNameEncodingIds);
   Idx := FNameEncodingIds.IndexOf(TzNameEncodingById(ASettings.NameEncoding).Id);
   if Idx < 0 then Idx := 0;
   FNameEncoding.ItemIndex := Idx;
-  NewLabel(Body, rsDlgNameEncodingNote, Pad, Pad + Px(390), CW, Px(36)).WordWrap := True;
+  with NewLabel(Body, rsDlgNameEncodingNote, Pad, Pad + Px(396), CW, Px(44)) do
+  begin
+    WordWrap := True;
+    StyleOverride := NoteStyle;
+  end;
 
   { Icon cache. The size is shown beside the button so the user can see what
     clearing it would reclaim before pressing it. }
-  NewLabel(Body, rsDlgIconCache, Pad, Pad + Px(440), Px(300), Px(cLabelH));
-  FCacheLabel := NewLabel(Body, '', Pad, Pad + Px(460), Px(300), Px(cLabelH));
-  NewBodyButton(Body, rsDlgClearIconCache, Pad + Px(320), Pad + Px(456),
-    Px(150), Px(cBodyBtnH), @ClearCacheClick);
+  NewLabel(Body, rsDlgIconCache, Pad, Pad + Px(454), Px(300), Px(cLabelH));
+  FCacheLabel := NewLabel(Body, '', Pad, Pad + Px(478), Px(300), Px(cLabelH));
+  NewBodyButton(Body, rsDlgClearIconCache, Pad + CW - Px(166), Pad + Px(460),
+    Px(166), Px(cBodyBtnH), @ClearCacheClick);
+  FCacheLabel.StyleOverride := NoteStyle;
   UpdateCacheLabel;
 
   AddButton(rsDlgSave, mrOk, True, False);
   AddButton(rsDlgCancel, mrCancel, False, True);
-  AutoSizeToContent(CW, Pad + Px(500));
+  FitBody(CW, Pad + Px(502));
 end;
 
 procedure TSettingsForm.UpdateCacheLabel;
@@ -1608,7 +1808,7 @@ begin
   N := TIconCacheClear(FCacheDir);
   UpdateCacheLabel;
   { Say what happened rather than leaving the label to change quietly. }
-  TyMessageDlg(Format(rsDlgIconCacheClearedFmt, [N]), mtInformation, [mbOK]);
+  TzMessageDlg(Format(rsDlgIconCacheClearedFmt, [N]), mtInformation, [mbOK]);
 end;
 
 destructor TSettingsForm.Destroy;
@@ -1623,7 +1823,7 @@ var
   Dir: string;
 begin
   Dir := FExtractDir.Text;
-  if TySelectDirectory(rsDlgChooseDefaultExtract, '', Dir) then FExtractDir.Text := Dir;
+  if TzSelectDirectory(rsDlgChooseDefaultExtract, Dir) then FExtractDir.Text := Dir;
 end;
 
 function TSettingsForm.GetSettings: TAppSettings;
@@ -1689,6 +1889,20 @@ var
   Size, PackedSize: QWord;
   E: TArchiveEntry;
   Chain: TArchiveContext;
+
+  procedure AddRow(const ACaption, AValue: string);
+  var
+    Value: TTyLabel;
+  begin
+    NewLabel(Body, ACaption, Pad, Y, CapW, RowH).StyleOverride := NoteStyle;
+    Value := NewLabel(Body, AValue, Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
+    Value.AutoSize := False;
+    Value.ShowHint := True;
+    Value.EllipsisPosition := tepPathEllipsis;
+    Value.Hint := AValue;
+    Inc(Y, Px(28));
+  end;
+
 begin
   inherited CreateNew(AOwner);
   { A dialog must never scroll as a form: its custom title and button bars are
@@ -1720,50 +1934,18 @@ begin
 
   if ACtx <> nil then
   begin
-    NewLabel(Body, rsInfoName, Pad, Y, CapW, RowH);
-    NewLabel(Body, ACtx.DisplayName, Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoSource, Pad, Y, CapW, RowH);
-    NewLabel(Body, ACtx.SourcePath, Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoFormat, Pad, Y, CapW, RowH);
-    NewLabel(Body, ACtx.FormatName, Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoEntries, Pad, Y, CapW, RowH);
-    NewLabel(Body, Format(rsDlgInfoCountsFmt,
-      [Length(ACtx.Entries), Files, Dirs]),
-      Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoUnpacked, Pad, Y, CapW, RowH);
-    NewLabel(Body, TzFormatSize(Size), Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoPacked, Pad, Y, CapW, RowH);
-    NewLabel(Body, TzFormatSize(PackedSize), Pad + CapW + Px(cGap), Y,
-      CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoRatio, Pad, Y, CapW, RowH);
-    if Size > 0 then
-      NewLabel(Body, FormatFloat('0.0', PackedSize * 100 / Size) + ' %',
-        Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH)
-    else
-      NewLabel(Body, '-', Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoEncrypted, Pad, Y, CapW, RowH);
-    NewLabel(Body, BoolToStr(ACtx.HasEncrypted, rsYes, rsNo),
-      Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoCanUpdate, Pad, Y, CapW, RowH);
-    NewLabel(Body, BoolToStr(ACtx.CanUpdate, rsYes, rsNo),
-      Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoNested, Pad, Y, CapW, RowH);
-    NewLabel(Body, BoolToStr(ACtx.IsNested, rsYes, rsNo),
-      Pad + CapW + Px(cGap), Y, CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(24));
-    NewLabel(Body, rsInfoOpenedFrom, Pad, Y, CapW, RowH);
-    NewLabel(Body, ACtx.OpenedFromFs, Pad + CapW + Px(cGap), Y,
-      CW - CapW - Px(cGap), RowH);
-    Inc(Y, Px(28));
+    AddRow(rsInfoName, ACtx.DisplayName);
+    AddRow(rsInfoSource, ACtx.SourcePath);
+    AddRow(rsInfoFormat, ACtx.FormatName);
+    AddRow(rsInfoEntries, Format(rsDlgInfoCountsFmt, [Length(ACtx.Entries), Files, Dirs]));
+    AddRow(rsInfoUnpacked, TzFormatSize(Size));
+    AddRow(rsInfoPacked, TzFormatSize(PackedSize));
+    if Size > 0 then AddRow(rsInfoRatio, FormatFloat('0.0', PackedSize * 100 / Size) + ' %')
+    else AddRow(rsInfoRatio, '-');
+    AddRow(rsInfoEncrypted, BoolToStr(ACtx.HasEncrypted, rsYes, rsNo));
+    AddRow(rsInfoCanUpdate, BoolToStr(ACtx.CanUpdate, rsYes, rsNo));
+    AddRow(rsInfoNested, BoolToStr(ACtx.IsNested, rsYes, rsNo));
+    AddRow(rsInfoOpenedFrom, ACtx.OpenedFromFs);
   end
   else
     Inc(Y, Px(4));
@@ -1791,7 +1973,7 @@ begin
   end;
 
   AddButton(rsDlgOK, mrOk, True, False);
-  AutoSizeToContent(CW, Y + Px(96));
+  FitBody(CW, Y + Px(96));
 end;
 
 procedure ShowArchiveInfo(AOwner: TForm; ACtx: TArchiveContext);
@@ -1821,25 +2003,28 @@ begin
   Pad := Px(cPad);
   CW := Px(420);
   Body := NewBody(Self);
-  FTitle := NewLabel(Body, '', Pad, Pad, CW - Pad * 2, Px(cLabelH));
+  FTitle := NewLabel(Body, '', Pad, Pad, CW, Px(cLabelH));
+  FTitle.StyleOverride := 'font-weight: 600;';
   FBar := TTyProgressBar.Create(Body);
   FBar.Parent := Body;
   FBar.Left := Pad;
   FBar.Top := Pad + Px(cLabelH) + Px(cGap);
-  FBar.Width := CW - Pad * 2;
+  FBar.Width := CW;
   FBar.Height := Px(10);
   FBar.Min := 0;
   FBar.Max := 100;
   FBar.Position := 0;
   FBar.BarShowText := False;
   FDetail := NewLabel(Body, '', Pad, FBar.Top + Px(10) + Px(cGap),
-    CW - Pad * 2, Px(cLabelH));
-  Y := FDetail.Top + Px(cLabelH) + Px(cGap);
-  FPause := NewBodyButton(Body, rsDlgPause, Pad, Y, Px(96), Px(cBodyBtnH),
+    CW, Px(cLabelH));
+  FDetail.StyleOverride := NoteStyle;
+  FDetail.EllipsisPosition := tepPathEllipsis;
+  Y := FDetail.Top + Px(cLabelH) + Px(16);
+  FPause := NewBodyButton(Body, rsDlgPause, Pad + CW - Px(192 + cGap), Y, Px(96), Px(cBodyBtnH),
     @PauseClick);
-  FCancel := NewBodyButton(Body, rsDlgCancel, Pad + Px(96) + Px(cGap), Y,
+  FCancel := NewBodyButton(Body, rsDlgCancel, Pad + CW - Px(96), Y,
     Px(96), Px(cBodyBtnH), @CancelClick);
-  AutoSizeToContent(CW, Y + Px(cBodyBtnH) + Pad);
+  FitBody(CW, Y + Px(cBodyBtnH));
 end;
 
 procedure TServiceProgressForm.PauseClick(Sender: TObject);

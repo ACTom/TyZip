@@ -86,6 +86,8 @@ if [[ "${STRIP:-0}" = "1" ]]; then
 fi
 cp "$LIBDIR/libtz7z.dylib" "$LIBDIR/7z.so" "$APP/Contents/Frameworks/"
 cp "$ROOT/assets/TyZip.icns" "$APP/Contents/Resources/TyZip.icns"
+cp "$ROOT/assets/TyZip.iconset/icon_128x128@2x.png" "$APP/Contents/Resources/TyZip.png"
+cp "$ROOT/assets/welcome.png" "$ROOT/assets/sidebar.png" "$ROOT/assets/archive.png" "$APP/Contents/Resources/"
 cp "$ROOT/packaging/Info.plist" "$APP/Contents/Info.plist"
 
 # One version number for the whole project: packaging/version.txt. The plist is

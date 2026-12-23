@@ -11,7 +11,10 @@ unit tzip.platform_macos;
 interface
 
 uses
-  SysUtils, Classes, BGRABitmap, BGRABitmapTypes, tzip.platform;
+  SysUtils, Classes, Graphics, BGRABitmap, BGRABitmapTypes, tzip.platform;
+
+procedure TzMacDrawRoundedImage(ACanvas: TCanvas; const ADest, AClip: TRect;
+  AGraphic: TGraphic; ARadius: Integer);
 
 function TzMacSystemIcon(const APath, AExtension: string; ASize: Integer;
   AFolder: Boolean): TBGRABitmap;
@@ -57,7 +60,7 @@ function TzMacOpenInNewInstanceAsArchive(const APath: string): Boolean;
 implementation
 
 uses
-  CocoaAll, LCLIntf, Dialogs, Process, Unix, tzip.i18n, tzip.icns;
+  MacOSAll, CocoaAll, CocoaGDIObjects, LCLIntf, Dialogs, Process, Unix, tzip.i18n, tzip.icns;
 
 { LaunchServices is not bound by CocoaAll and FPC ships no usable binding for
   this call, so the few CoreFoundation entry points needed are declared here.
@@ -99,6 +102,27 @@ procedure CFRelease(ACF: Pointer); cdecl; external name 'CFRelease';
   way to ask for installed memory. }
 function sysctlbyname(name: PAnsiChar; oldp: Pointer; oldlenp: Pointer;
   newp: Pointer; newlen: PtrUInt): LongInt; cdecl; external name 'sysctlbyname';
+
+procedure TzMacDrawRoundedImage(ACanvas: TCanvas; const ADest, AClip: TRect;
+  AGraphic: TGraphic; ARadius: Integer);
+var
+  Context: CGContextRef;
+  Path: CGPathRef;
+begin
+  { Clip the destination only. Even a deeply zoomed image needs no scaled copy. }
+  Context := TCocoaContext(ACanvas.Handle).CGContext;
+  CGContextSaveGState(Context);
+  try
+    Path := CGPathCreateWithRoundedRect(CGRectMake(AClip.Left, AClip.Top,
+      AClip.Width, AClip.Height), ARadius, ARadius, nil);
+    CGContextAddPath(Context, Path);
+    CGPathRelease(Path);
+    CGContextClip(Context);
+    ACanvas.StretchDraw(ADest, AGraphic);
+  finally
+    CGContextRestoreGState(Context);
+  end;
+end;
 
 function NSStr(const S: string): NSString;
 begin

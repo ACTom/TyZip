@@ -61,17 +61,17 @@ var
 begin
   S := DefaultSettings;
   { Every field must have a usable value: a first run shows a themed window
-    with the sidebar hidden, the preview open and confirmation on. }
+    with the sidebar and preview open and confirmation on. }
   EqStr(S.ThemeName, 'default', 'default: theme');
   EqStr(S.Mode, '', 'default: mode is unset');
   { First run follows the OS; pinning a language here is what made the first
     Save write "en" into the file on a Chinese system. }
   EqStr(S.Language, LanguageSystem, 'default: language follows the system');
   EqBool(S.ShowHidden, False, 'default: hidden files off');
-  EqBool(S.ShowSidebar, False, 'default: sidebar off');
+  EqBool(S.ShowSidebar, True, 'default: sidebar on');
   EqBool(S.ShowPreview, True, 'default: preview on');
-  EqInt(S.SidebarWidth, 260, 'default: sidebar width');
-  EqInt(S.PreviewWidth, 320, 'default: preview width');
+  EqInt(S.SidebarWidth, 218, 'default: sidebar width');
+  EqInt(S.PreviewWidth, 316, 'default: preview width');
   EqBool(S.FoldersFirst, True, 'default: folders first');
   EqBool(S.ConfirmDelete, True, 'default: confirm delete');
   EqBool(S.OpenAfterExtract, False, 'default: do not open after extract');
@@ -98,7 +98,7 @@ begin
   S.Mode := 'dark';
   S.Language := 'zh_CN';
   S.ShowHidden := True;
-  S.ShowSidebar := True;
+  S.ShowSidebar := False;
   S.ShowPreview := False;
   S.SidebarWidth := 333;
   S.PreviewWidth := 444;
@@ -117,7 +117,7 @@ begin
   EqStr(Back.Mode, 'dark', 'roundtrip: mode');
   EqStr(Back.Language, 'zh_CN', 'roundtrip: language');
   EqBool(Back.ShowHidden, True, 'roundtrip: show hidden');
-  EqBool(Back.ShowSidebar, True, 'roundtrip: show sidebar');
+  EqBool(Back.ShowSidebar, False, 'roundtrip: show sidebar');
   EqBool(Back.ShowPreview, False, 'roundtrip: show preview');
   EqInt(Back.SidebarWidth, 333, 'roundtrip: sidebar width');
   EqInt(Back.PreviewWidth, 444, 'roundtrip: preview width');
@@ -249,7 +249,7 @@ begin
   EqStr(S.ThemeName, 'solarized', 'partial: the key that is there');
   EqStr(S.Mode, '', 'partial: absent mode keeps its default');
   EqBool(S.ConfirmDelete, True, 'partial: absent bool keeps its default');
-  EqInt(S.SidebarWidth, 260, 'partial: absent int keeps its default');
+  EqInt(S.SidebarWidth, 218, 'partial: absent int keeps its default');
 end;
 
 procedure TestGarbageFile;

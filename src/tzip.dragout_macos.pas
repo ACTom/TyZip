@@ -40,11 +40,17 @@ type
     NameCodepage: LongWord;
   end;
   TDragOutRequests = array of TDragOutRequest;
+  { FPC 3.2.3 cannot emit RTTI for arrays of Objective-C classes. }
+  TDragPlaces = array[0..2] of Pointer;
+  TPlaceDrop = procedure(AIndex: Integer) of object;
+
+{ Remove temporary drop views before their owner goes away. }
+procedure TzDetachDragPlaces;
 
 { Start dragging ARequests out of AView. AEvent must be the mouse-dragged event
   that started the gesture (AppKit attaches the session to it). }
 procedure TzStartArchiveDragOut(AView: NSView; AEvent: NSEvent;
-  const ARequests: TDragOutRequests);
+  const ARequests: TDragOutRequests; const APlaces: TDragPlaces; AOnPlace: TPlaceDrop);
 
 implementation
 
@@ -269,6 +275,17 @@ type
       message 'filePromiseProvider:writePromiseToURL:completionHandler:';
   end;
 
+  { Only installed over sidebar shortcuts for the duration of our own drag.
+    Finder and other apps still receive the original promises and file URLs. }
+  TTyPlaceTarget = objcclass(NSView)
+    PlaceIndex: Integer;
+    Hover: Boolean;
+    function draggingEntered(sender: NSDraggingInfoProtocol): NSDragOperation; override;
+    procedure draggingExited(sender: NSDraggingInfoProtocol); override;
+    function performDragOperation(sender: NSDraggingInfoProtocol): ObjCBOOL; override;
+    procedure drawRect(dirtyRect: NSRect); override;
+  end;
+
   TTyDragSource = objcclass(NSObject, NSDraggingSourceProtocol)
   public
     function draggingSession_sourceOperationMaskForDraggingContext(
@@ -279,6 +296,53 @@ type
       operation: NSDragOperation);
       message 'draggingSession:endedAtPoint:operation:';
   end;
+
+var
+  GTargets: TDragPlaces;
+  GPlace: Integer = -1;
+  GOnPlace: TPlaceDrop;
+
+procedure TzDetachDragPlaces;
+var
+  I: Integer;
+begin
+  GOnPlace := nil;
+  GPlace := -1;
+  for I := Low(GTargets) to High(GTargets) do
+    if GTargets[I] <> nil then
+    begin
+      NSView(GTargets[I]).removeFromSuperview;
+      NSView(GTargets[I]).release;
+      GTargets[I] := nil;
+    end;
+end;
+
+function TTyPlaceTarget.draggingEntered(sender: NSDraggingInfoProtocol): NSDragOperation;
+begin
+  if (not GActive) or (sender.draggingSource <> GSource) then Exit(NSDragOperationNone);
+  Hover := True;
+  Self.setNeedsDisplayInRect(Self.bounds);
+  Result := NSDragOperationCopy;
+end;
+
+procedure TTyPlaceTarget.draggingExited(sender: NSDraggingInfoProtocol);
+begin
+  Hover := False;
+  Self.setNeedsDisplayInRect(Self.bounds);
+end;
+
+procedure TTyPlaceTarget.drawRect(dirtyRect: NSRect);
+begin
+  if not Hover then Exit;
+  NSColor.colorWithCalibratedRed_green_blue_alpha(0.2, 0.5, 0.96, 0.22).setFill;
+  NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(bounds, 8, 8).fill;
+end;
+
+function TTyPlaceTarget.performDragOperation(sender: NSDraggingInfoProtocol): ObjCBOOL;
+begin
+  Result := GActive and (sender.draggingSource = GSource);
+  if Result then GPlace := PlaceIndex;
+end;
 
 function TTyPromiseDelegate.filePromiseProvider_fileNameForType(
   provider: NSFilePromiseProvider; fileType: NSString): NSString;
@@ -325,9 +389,18 @@ end;
 
 procedure TTyDragSource.draggingSession_endedAtPoint_operation(
   session: NSDraggingSession; screenPoint: NSPoint; operation: NSDragOperation);
+var
+  Drop: TPlaceDrop;
+  Index: Integer;
 begin
   GEnded := True;
   GActive := False;
+  Drop := GOnPlace;
+  Index := GPlace;
+  TzDetachDragPlaces;
+  { Cancellation and an external copy never set a local destination. }
+  if (operation = NSDragOperationCopy) and (Index >= 0) and Assigned(Drop) then
+    Drop(Index);
 end;
 
 procedure ReleaseDragState;
@@ -359,7 +432,7 @@ begin
 end;
 
 procedure TzStartArchiveDragOut(AView: NSView; AEvent: NSEvent;
-  const ARequests: TDragOutRequests);
+  const ARequests: TDragOutRequests; const APlaces: TDragPlaces; AOnPlace: TPlaceDrop);
 var
   Items: NSMutableArray;
   Item: NSDraggingItem;
@@ -368,6 +441,7 @@ var
   I: Integer;
   FileType: NSString;
   Session: NSDraggingSession;
+  Target: TTyPlaceTarget;
   Staged, StagedBase, Err: string;
   URL: NSURL;
 begin
@@ -439,6 +513,16 @@ begin
       NSDraggingSourceProtocol(GSource));
     if Session = nil then Exit;
     GActive := True;
+    GOnPlace := AOnPlace;
+    for I := Low(APlaces) to High(APlaces) do
+      if APlaces[I] <> nil then
+      begin
+        Target := TTyPlaceTarget.alloc.initWithFrame(NSView(APlaces[I]).bounds);
+        GTargets[I] := Pointer(Target);
+        Target.PlaceIndex := I;
+        Target.registerForDraggedTypes(Session.draggingPasteboard.types);
+        NSView(APlaces[I]).addSubview(Target);
+      end;
   finally
     Items.release;
   end;

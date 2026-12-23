@@ -1,10 +1,5 @@
-{ The preview pane's text side: the two viewers, their bar, and the title/hint.
-
-  Everything here was the window's code: two read-only SynEdits (plain and always
-  wrapped), the encoding / word-wrap / language controls, the title band and the
-  "nothing selected" hint. The image viewer is still in the window for now; the
-  pane exposes its bar and blank panel so the image controls can be parented into
-  the same place they have always been.
+{ The preview pane: text editors with a fixed toolbar, the picture with floating
+  zoom controls, and the file or archive details.
 
   Layer: LCL view. The preview session (decoding, limits, zoom arithmetic) is in
   tzip.preview.session; lifetime (workers, timers, temp files) stays in the window. }
@@ -17,17 +12,24 @@ unit tzip.preview.pane;
 interface
 
 uses
-  Classes, SysUtils, Graphics, Controls, StdCtrls, ExtCtrls, Forms,
+  Classes, SysUtils, Graphics, Math, Clipbrd, Controls, StdCtrls, ExtCtrls, Forms,
   BGRABitmap, BGRABitmapTypes,
   SynEdit, SynEditTypes, SynEditHighlighter, SynEditWrappedView,
-  tyControls.Types, tyControls.Controller, tyControls.Panel, tyControls.TyLabel,
+  tyControls.Types, tyControls.Controller, tyControls.Painter, tyControls.Panel, tyControls.TyLabel,
   tyControls.GlyphButtons, tyControls.ComboBox,
-  tzip.i18n, tzip.preview, tzip.preview.session;
+  tyControls.ProgressBar, tyControls.Icons.Lucide, tzip.ui.workspace,
+  tzip.i18n, tzip.api, tzip.engine, tzip.preview, tzip.preview.session;
 
 type
   TPreviewPane = class(TTyPanel)
   private
     FTitle: TTyLabel;
+    FHead, FDetails, FInfoRule, FSizeRule: TTyPanel;
+    FFileName, FFileType: TTyLabel;
+    FKeys, FValues: array[0..5] of TTyLabel;
+    FExpand, FCopy, FExtract: TTyGlyphButton;
+    FRatio: TTyProgressBar;
+    FExpanded, FFit: Boolean;
     FHint: TTyLabel;
     FEdit: TSynEdit;
     FWrapEdit: TSynEdit;
@@ -46,15 +48,19 @@ type
     FIsText: Boolean;
     { The image viewer: the picture control, the original pixels the zoom
       re-samples from, and the drag/zoom state. }
-    FImage: TImage;
+    FImage, FCover: TImage;
     FImageSource: TBGRABitmap;
     FImageZoom: Double;
     FImagePanX, FImagePanY: Integer;
     FDragActive: Boolean;
     FWheelAccum: Integer;
     FDragStart: TPoint;
+    FZoomBar: TTyPanel;
     FZoomLabel: TTyLabel;
-    FZoomFitBtn, FZoomInBtn, FZoomOutBtn, FZoomOneBtn: TTyGlyphButton;
+    procedure BuildDetails;
+    procedure SizeImageDetails;
+    procedure LayoutDetails(Sender: TObject);
+    procedure CopyChecksum(Sender: TObject);
     procedure SetupEditor(AEdit: TSynEdit);
     procedure RefreshText;
     procedure SetHighlighter;
@@ -65,7 +71,10 @@ type
     procedure LanguageChange(Sender: TObject);
     procedure SelectLanguage(AIndex: Integer);
     procedure HideTextForImage;
+    function VisibleImageRect: TRect;
     procedure LayoutZoomBar;
+    procedure ImageMouseEnter(Sender: TObject);
+    procedure ImageMouseLeave(Sender: TObject);
     procedure ApplyImageZoomCore(ACentre: Boolean);
     procedure ApplyImageZoom;
     procedure CentrePreviewImage;
@@ -102,20 +111,23 @@ type
     procedure ShowHintText(const AText: string);
     { Forget the current text and free its highlighters. }
     procedure ClearText;
-    { Show only the controls that belong to text; the caller toggles its own
-      image controls in the same bar. }
-    procedure SetTextBarMode(AText: Boolean);
     { Show a decoded picture. The pane takes ownership of ABitmap. }
     procedure ShowImage(ABitmap: TBGRABitmap; const AName: string);
     { Hide the picture and drop the decoded pixels. }
     procedure ClearImage;
-    { Show/hide the controls that belong to text vs image in the shared bar. }
-    procedure SetBarMode(AText: Boolean);
     { True for the pane's own text controls, so the window can keep navigation
       shortcuts from stealing keystrokes meant for them. }
     function IsTextInput(AControl: TControl): Boolean;
     { Recolour the viewers and highlighters from the current theme. }
     procedure ApplyThemePalette;
+    procedure ShowDetails(const AItem: TListingItem; const AModified, ACRC: string);
+    procedure ShowArchive(const AName, AFormat: string; ASize, APacked: QWord;
+      ACount: Integer; AEncrypted: Boolean);
+    procedure ClearDetails;
+    procedure SetExpanded(AValue: Boolean);
+    property Expanded: Boolean read FExpanded;
+    property ExpandButton: TTyGlyphButton read FExpand;
+    property ExtractButton: TTyGlyphButton read FExtract;
     property Bar: TTyPanel read FBar;
     property HintLabel: TTyLabel read FHint;
     property TitleLabel: TTyLabel read FTitle;
@@ -127,34 +139,77 @@ type
 
 implementation
 
+uses tzip.platform;
+
+const
+  DetailsHeight = 334;
+  PreviewInset = 20;
+
+type
+  TPreviewImage = class(TImage)
+  protected
+    procedure Paint; override;
+  end;
+
+procedure TPreviewImage.Paint;
+var
+  Dest, Clip: TRect;
+begin
+  Dest := DestRect;
+  Clip := TPreviewPane(Parent).VisibleImageRect;
+  Clip.Offset(-Left, -Top);
+  Clip := TRect.Intersect(Clip, Dest);
+  if Clip.IsEmpty then Exit;
+  { TImage.Canvas is the source bitmap. Clip the visible part of the picture
+    on the control's own canvas so the corners stay put during zoom and pan. }
+  TzDrawRoundedImage(TGraphicControl(Self).Canvas, Dest, Clip, Picture.Graphic,
+    Min(10, Min(Clip.Width, Clip.Height) div 2));
+end;
+
 constructor TPreviewPane.Create(AOwner: TComponent);
 var
   I: Integer;
+
+  procedure AddZoomButton(const AName, ACaption: string; X, W: Integer;
+    AClick: TNotifyEvent);
+  var
+    Btn: TTyGlyphButton;
+  begin
+    Btn := TTyGlyphButton.Create(Self);
+    Btn.Name := AName;
+    Btn.Parent := FZoomBar;
+    Btn.Caption := ACaption;
+    Btn.ShowCaption := True;
+    Btn.AutoSize := False;
+    Btn.StyleClass := 'zoom';
+    Btn.SetBounds(X, 4, W, 26);
+    Btn.OnClick := AClick;
+    Btn.OnMouseLeave := @ImageMouseLeave;
+    Btn.OnMouseWheel := @ImageWheel;
+  end;
+
 begin
   inherited Create(AOwner);
   Align := alRight;
   Width := 320;
-  { No Name on a caption-less panel. TControl.Caption falls back to the
-    component Name when the caption is empty, and TTyPanel paints its Caption:
-    naming this panel literally drew "PreviewPanel" on top of the hint text
-    whenever nothing was selected. }
+  Name := 'PreviewPanel';
+  { Clear the caption after naming the panel so the component name is not drawn. }
   Caption := '';
 
-  FTitle := TTyLabel.Create(Self);
-  FTitle.Parent := Self;
-  FTitle.Align := alTop;
-  { Same band height as the file list's column header, so the three panes start
-    their content on one line. 30 px (a heading) left the preview's first text a
-    header below the list's first row. }
-  FTitle.Height := 24;
-  FTitle.Caption := rsPreviewTitle;
-  FTitle.StyleClass := 'muted';
-  { TTyLabel has no horizontal padding in the built-in theme; a per-instance
-    style patch keeps the heading off the pane border without wrapping it in a
-    second padded container. }
-  FTitle.StyleOverride :=
-    'padding: 0px 10px 0px 12px; background: var(--surface-chrome);';
+  FHead := TTyPanel.Create(Self);
+  FHead.Parent := Self;
+  FHead.Align := alTop;
+  FHead.Height := 50;
+  FHead.Caption := '';
+  FHead.StyleOverride := GhostPanel;
+  FTitle := WorkspaceLabel(FHead, rsFilePreview, 'font-size: 11px; font-weight: 600; color: alpha(var(--on-surface), 0.76);');
   FTitle.Name := 'PreviewTitle';
+  FTitle.SetBounds(PreviewInset, 0, FHead.Width - 65, 50);
+  FTitle.Anchors := [akLeft, akTop, akRight];
+  FExpand := WorkspaceButton(Self, FHead, '', TyIconMaximize, rsExpandPreview, nil);
+  FExpand.GlyphSize := 16;
+  FExpand.SetBounds(FHead.Width - 50, 9, 32, 32);
+  FExpand.Anchors := [akRight, akTop];
 
   FHint := TTyLabel.Create(Self);
   FHint.Parent := Self;
@@ -187,17 +242,14 @@ begin
     between the two viewers instead of adding/removing this view. }
   TLazSynEditLineWrapPlugin.Create(FWrapEdit);
 
-  { Bottom bar of the preview pane: encoding / word wrap / syntax highlighting.
-    It only appears while a text preview is on screen. The image controls share
-    this bar; the owner adds them. }
+  { Only the text controls reserve space at the bottom of the pane. }
   FBar := TTyPanel.Create(Self);
   FBar.Parent := Self;
   FBar.Align := alBottom;
   FBar.Height := 34;
   FBar.Caption := '';
   FBar.Visible := False;
-  FBar.StyleOverride :=
-    'padding: 0px; background: var(--surface-chrome); border: none;';
+  FBar.StyleOverride := SoftPanel;
 
   FEncCombo := TTyComboBox.Create(Self);
   FEncCombo.Parent := FBar;
@@ -207,9 +259,6 @@ begin
   FEncCombo.Width := 128;
   FEncCombo.Height := 24;
   FEncCombo.Anchors := [akLeft, akTop];
-  { The image controls take the first five tab slots, so text keeps 5..7 exactly
-    as it did when all of them were created in one place. }
-  FEncCombo.TabOrder := 5;
   FEncCombo.OnChange := @EncChange;
   FEncCombo.Name := 'PreviewEncCombo';
   for I := 0 to PreviewEncodingCount - 1 do
@@ -231,7 +280,6 @@ begin
   FLangCombo.AnchorSide[akRight].Control := FBar;
   FLangCombo.AnchorSide[akRight].Side := asrRight;
   FLangCombo.BorderSpacing.Right := 6;
-  FLangCombo.TabOrder := 6;
   FLangCombo.OnChange := @LanguageChange;
   FLangCombo.Name := 'PreviewLangCombo';
   for I := 0 to TzPreviewLanguageCount - 1 do
@@ -252,79 +300,30 @@ begin
   FWrapBtn.AnchorSide[akRight].Control := FLangCombo;
   FWrapBtn.AnchorSide[akRight].Side := asrLeft;
   FWrapBtn.BorderSpacing.Right := 4;
-  FWrapBtn.TabOrder := 7;
   FWrapBtn.OnClick := @WrapClick;
   FWrapBtn.Name := 'PreviewWrapBtn';
 
-  { Zoom controls, right to left in the bar: the image's main interaction. The
-    corners of the bar are the text controls, so this group is centred; the tab
-    slots 0..4 are theirs, text keeps 5..7. }
-  FZoomOneBtn := TTyGlyphButton.Create(Self);
-  FZoomOneBtn.Parent := FBar;
-  FZoomOneBtn.Caption := '1:1';
-  FZoomOneBtn.ShowCaption := True;
-  FZoomOneBtn.StyleClass := 'ghost';
-  FZoomOneBtn.AutoSize := False;
-  FZoomOneBtn.Width := 42;
-  FZoomOneBtn.Height := 26;
-  FZoomOneBtn.Top := 4;
-  FZoomOneBtn.TabOrder := 0;
-  FZoomOneBtn.Anchors := [akTop];
-  FZoomOneBtn.OnClick := @ZoomOneClick;
-
-  FZoomInBtn := TTyGlyphButton.Create(Self);
-  FZoomInBtn.Parent := FBar;
-  FZoomInBtn.Caption := '+';
-  FZoomInBtn.ShowCaption := True;
-  FZoomInBtn.StyleClass := 'ghost';
-  FZoomInBtn.AutoSize := False;
-  FZoomInBtn.Width := 30;
-  FZoomInBtn.Height := 26;
-  FZoomInBtn.Top := 4;
-  FZoomInBtn.TabOrder := 1;
-  FZoomInBtn.Anchors := [akTop];
-  FZoomInBtn.OnClick := @ZoomInClick;
-
-  FZoomOutBtn := TTyGlyphButton.Create(Self);
-  FZoomOutBtn.Parent := FBar;
-  FZoomOutBtn.Caption := '−';
-  FZoomOutBtn.ShowCaption := True;
-  FZoomOutBtn.StyleClass := 'ghost';
-  FZoomOutBtn.AutoSize := False;
-  FZoomOutBtn.Width := 30;
-  FZoomOutBtn.Height := 26;
-  FZoomOutBtn.Top := 4;
-  FZoomOutBtn.TabOrder := 2;
-  FZoomOutBtn.Anchors := [akTop];
-  FZoomOutBtn.OnClick := @ZoomOutClick;
-
-  FZoomFitBtn := TTyGlyphButton.Create(Self);
-  FZoomFitBtn.Parent := FBar;
-  FZoomFitBtn.Caption := rsZoomFit;
-  FZoomFitBtn.ShowCaption := True;
-  FZoomFitBtn.StyleClass := 'ghost';
-  FZoomFitBtn.AutoSize := False;
-  FZoomFitBtn.Width := 46;
-  FZoomFitBtn.Height := 26;
-  FZoomFitBtn.Top := 4;
-  FZoomFitBtn.TabOrder := 3;
-  FZoomFitBtn.Anchors := [akTop];
-  FZoomFitBtn.OnClick := @ZoomFitClick;
-
-  FZoomLabel := TTyLabel.Create(Self);
-  FZoomLabel.Parent := FBar;
-  FZoomLabel.Caption := '';
-  FZoomLabel.StyleClass := 'muted';
-  FZoomLabel.AutoSize := False;
-  FZoomLabel.Width := 48;
-  FZoomLabel.Height := 26;
-  FZoomLabel.Top := 4;
+  FZoomBar := TTyPanel.Create(Self);
+  FZoomBar.Name := 'PreviewZoomBar';
+  FZoomBar.Visible := False;
+  FZoomBar.Parent := Self;
+  FZoomBar.Caption := '';
+  FZoomBar.Height := 34;
+  FZoomBar.StyleOverride := 'background: #23334b; border: none; border-radius: 10px; padding: 0px;';
+  FZoomBar.OnMouseLeave := @ImageMouseLeave;
+  FZoomBar.OnMouseWheel := @ImageWheel;
+  AddZoomButton('PreviewZoomOut', '−', 6, 28, @ZoomOutClick);
+  AddZoomButton('PreviewZoomIn', '+', 36, 28, @ZoomInClick);
+  AddZoomButton('PreviewZoomFit', rsZoomFit, 66, 38, @ZoomFitClick);
+  AddZoomButton('PreviewZoomOne', '1:1', 106, 36, @ZoomOneClick);
+  FZoomLabel := WorkspaceLabel(FZoomBar, '', 'background: transparent; color: #d6e5fa; font-size: 9px;');
   FZoomLabel.Alignment := taCenter;
   FZoomLabel.Layout := tlCenter;
-  FZoomLabel.Anchors := [akTop];
-  FZoomLabel.StyleOverride := 'background: transparent;';
+  FZoomLabel.SetBounds(146, 4, 48, 26);
+  FZoomLabel.OnMouseLeave := @ImageMouseLeave;
+  FZoomLabel.OnMouseWheel := @ImageWheel;
 
-  FImage := TImage.Create(Self);
+  FImage := TPreviewImage.Create(Self);
   { The image sits directly in the pane so it can be larger than the pane and be
     dragged around; TImage on its own can only scale to fit. }
   FImage.Parent := Self;
@@ -339,13 +338,193 @@ begin
   FImage.Stretch := True;
   FImage.Visible := False;
   FImage.Cursor := crSizeAll;
+  FImage.OnMouseEnter := @ImageMouseEnter;
+  FImage.OnMouseLeave := @ImageMouseLeave;
   FImage.OnMouseDown := @ImageMouseDown;
   FImage.OnMouseMove := @ImageMouseMove;
   FImage.OnMouseUp := @ImageMouseUp;
   FImage.OnMouseWheel := @ImageWheel;
   FImage.Name := 'PreviewImage';
 
-  LayoutZoomBar;
+  FCover := Artwork(Self, 'archive.png');
+  FCover.Visible := False;
+  FCover.Align := alClient;
+  FCover.BorderSpacing.Around := 56;
+  BuildDetails;
+end;
+
+procedure TPreviewPane.BuildDetails;
+var
+  I: Integer;
+  Labels: array[0..5] of string;
+begin
+  FDetails := TTyPanel.Create(Self);
+  FDetails.Name := 'ArchiveDetails';
+  FDetails.Parent := Self;
+  FDetails.Caption := '';
+  FDetails.StyleOverride := GhostPanel;
+  FDetails.Height := DetailsHeight;
+  FDetails.Top := 2000;
+  FDetails.Align := alBottom;
+  FDetails.Visible := False;
+  FInfoRule := WorkspaceRule(FDetails, PreviewInset, 68, FDetails.Width - 2 * PreviewInset, 1);
+  FSizeRule := WorkspaceRule(FDetails, PreviewInset, 181, FDetails.Width - 2 * PreviewInset, 1);
+  FFileName := WorkspaceLabel(FDetails, '', 'font-size: 13px; font-weight: 600;');
+  FFileName.Name := 'DetailsName';
+  FFileType := WorkspaceLabel(FDetails, '', 'color: var(--secondary-ink); font-size: 10px;');
+  Labels[0] := rsOriginalSize;
+  Labels[1] := rsColPacked;
+  Labels[2] := rsColRatio;
+  Labels[3] := rsColModified;
+  Labels[4] := rsColMethod;
+  Labels[5] := rsColCRC;
+  for I := 0 to High(Labels) do
+  begin
+    FKeys[I] := WorkspaceLabel(FDetails, Labels[I], 'font-size: 10px; color: var(--secondary-ink);');
+    FValues[I] := WorkspaceLabel(FDetails, '', 'font-size: 10px;');
+    FValues[I].Alignment := taRightJustify;
+    FValues[I].ShowHint := True;
+  end;
+  FValues[2].StyleOverride := 'font-size: 10px; color: var(--accent);';
+  FCopy := WorkspaceButton(Self, FDetails, '', TyIconCopy, rsCopyCRC, @CopyChecksum);
+  FCopy.GlyphSize := 15;
+  FRatio := TTyProgressBar.Create(Self);
+  FRatio.Parent := FDetails;
+  FRatio.Max := 100;
+  FExtract := WorkspaceButton(Self, FDetails, rsExtractSelected, TyIconDownload, '', nil);
+  FExtract.StyleClass := '';
+  FDetails.OnResize := @LayoutDetails;
+  LayoutDetails(nil);
+end;
+
+procedure TPreviewPane.LayoutDetails(Sender: TObject);
+var
+  W, InnerW, I, X, Y, Gap, Tail, TextW, Inset: Integer;
+  S: TTyStyleSet;
+begin
+  W := FDetails.ClientWidth;
+  if W < 100 then Exit;
+  InnerW := W - 2 * PreviewInset;
+  Gap := (FDetails.Height - DetailsHeight) div 5;
+  FFileName.SetBounds(PreviewInset, 12, InnerW, 25);
+  FFileType.SetBounds(PreviewInset, 40, InnerW, 22);
+  FInfoRule.SetBounds(PreviewInset, 68 + Gap, InnerW, 1);
+  FSizeRule.SetBounds(PreviewInset, 181 + 3 * Gap, InnerW, 1);
+  FRatio.SetBounds(PreviewInset, 165 + 2 * Gap, InnerW, 6);
+  FCopy.Visible := (W > 236) and FCopy.Enabled;
+  X := Min(118, W div 3);
+  for I := 0 to High(FValues) do
+  begin
+    Y := 77 + I * 28 + 2 * Gap;
+    if I >= 3 then Inc(Y, 28 + 2 * Gap);
+    FKeys[I].SetBounds(PreviewInset, Y, X - PreviewInset, 25);
+    Tail := PreviewInset;
+    if (I = High(FValues)) and FCopy.Visible then Inc(Tail, 28);
+    FValues[I].SetBounds(X, Y, W - Tail - X, 25);
+  end;
+  FCopy.SetBounds(W - PreviewInset - 26, FValues[5].Top, 26, 25);
+  { TyControls includes the padding in the minimum width. Recompute it from
+    the available space before SetBounds, especially when leaving expanded view. }
+  S := TyDefaultController.Model.ResolveStyle('TyButton', '', []);
+  TextW := TyMeasureRenderedTextWidth(FExtract.Caption, S.FontName, S.FontSize, 600, Font.PixelsPerInch);
+  Inset := Max(4, (InnerW - FExtract.GlyphSize - FExtract.Spacing - TextW) div 2);
+  FExtract.StyleOverride := 'border-radius: 9px; color: var(--accent); font-weight: 600; ' +
+    'padding: 4px ' + IntToStr(Inset) + 'px;';
+  FExtract.SetBounds(PreviewInset, FDetails.Height - 52, InnerW, 36);
+end;
+
+procedure TPreviewPane.CopyChecksum(Sender: TObject);
+begin
+  if FCopy.Enabled then Clipboard.AsText := FValues[5].Caption;
+end;
+
+procedure TPreviewPane.ClearDetails;
+begin
+  FDetails.Visible := False;
+  FCover.Visible := False;
+  FFileName.Caption := '';
+  FTitle.Caption := rsFilePreview;
+  FKeys[3].Caption := rsColModified;
+  FKeys[4].Caption := rsColMethod;
+  FKeys[5].Caption := rsColCRC;
+  FExtract.Caption := rsExtractSelected;
+end;
+
+procedure TPreviewPane.ShowDetails(const AItem: TListingItem;
+  const AModified, ACRC: string);
+var
+  I: Integer;
+  Ratio: Double;
+begin
+  FFileName.Caption := AItem.Name;
+  FFileName.Hint := AItem.FullPath;
+  FFileName.ShowHint := True;
+  if AItem.IsDir then FFileType.Caption := rsTypeFolder
+  else FFileType.Caption := UpperCase(Copy(ExtractFileExt(AItem.Name), 2, MaxInt));
+  if FFileType.Caption = '' then FFileType.Caption := rsTypeFile;
+  FValues[0].Caption := TzFormatSize(AItem.Size);
+  FValues[1].Caption := TzFormatSize(AItem.PackedSize);
+  Ratio := 0;
+  if AItem.Size > 0 then Ratio := 100.0 * AItem.PackedSize / AItem.Size;
+  FRatio.Position := Round(Min(100.0, Ratio));
+  FValues[2].Caption := FormatFloat('0.#', Ratio) + '%';
+  if AItem.Size = 0 then FValues[2].Caption := '';
+  FValues[3].Caption := AModified;
+  FValues[4].Caption := AItem.Method;
+  FValues[5].Caption := ACRC;
+  FCopy.Enabled := ACRC <> '';
+  for I := 0 to High(FValues) do
+  begin
+    if FValues[I].Caption = '' then FValues[I].Caption := '—';
+    FValues[I].Hint := FValues[I].Caption;
+  end;
+  FDetails.Visible := not FExpanded;
+  LayoutDetails(nil);
+end;
+
+procedure TPreviewPane.ShowArchive(const AName, AFormat: string;
+  ASize, APacked: QWord; ACount: Integer; AEncrypted: Boolean);
+var
+  It: TListingItem;
+begin
+  It := Default(TListingItem);
+  It.Name := AName;
+  It.Size := ASize;
+  It.PackedSize := APacked;
+  ShowDetails(It, '', '');
+  FHint.Visible := False;
+  FCover.Visible := True;
+  FTitle.Caption := rsDlgArchiveInfo;
+  FFileType.Caption := rsWholeArchive;
+  FKeys[3].Caption := rsInfoFormat;
+  FValues[3].Caption := AFormat;
+  FKeys[4].Caption := rsInfoEntries;
+  FValues[4].Caption := IntToStr(ACount);
+  FKeys[5].Caption := rsColEncrypted;
+  if AEncrypted then FValues[5].Caption := rsYes else FValues[5].Caption := rsNo;
+  FValues[3].Hint := AFormat;
+  FValues[4].Hint := FValues[4].Caption;
+  FValues[5].Hint := FValues[5].Caption;
+  FExtract.Caption := rsExtractAll;
+  LayoutDetails(nil);
+end;
+
+procedure TPreviewPane.SetExpanded(AValue: Boolean);
+begin
+  FExpanded := AValue;
+  FDetails.Visible := not AValue and (FFileName.Caption <> '');
+  if AValue then
+  begin
+    FExpand.GlyphName := TyIconMinimize;
+    FExpand.Hint := rsCollapsePreview;
+  end
+  else
+  begin
+    FExpand.GlyphName := TyIconMaximize;
+    FExpand.Hint := rsExpandPreview;
+  end;
+  FZoomBar.Visible := False;
+  if FImage.Visible then ZoomFitClick(nil);
 end;
 
 destructor TPreviewPane.Destroy;
@@ -354,13 +533,34 @@ begin
   inherited Destroy;
 end;
 
+procedure TPreviewPane.SizeImageDetails;
+var
+  H, FitH: Integer;
+begin
+  { Share spare height between the metadata groups instead of leaving an
+    empty toolbar slot. Keep at least 100 points for the photo in short panes. }
+  H := ClientHeight - PreviewImageAreaTop;
+  FitH := Round(FImageSource.Height * ImageFitZoomFor(FImageSource.Width,
+    FImageSource.Height, Max(1, ClientWidth - 2 * PreviewInset), Max(1, H)));
+  FDetails.Height := EnsureRange(Min(H - 100, Max(DetailsHeight, H - FitH - 2)), 310, 390);
+end;
+
 procedure TPreviewPane.Resize;
 begin
   inherited Resize;
-  if FBar <> nil then LayoutZoomBar;
+  if (FExtract <> nil) and (Width > 0) then
+  begin
+    FEncCombo.Width := Max(65, Min(114, (Width - 92) div 2));
+    FLangCombo.Width := FEncCombo.Width;
+    LayoutDetails(nil);
+  end;
   { Keep a zoomed picture centred/covered after the pane changes width. }
   if (FImageSource <> nil) and (FImage <> nil) and FImage.Visible then
-    CentrePreviewImage;
+  begin
+    SizeImageDetails;
+    if FFit then ZoomFitClick(nil) else CentrePreviewImage;
+    if FZoomBar.Visible then LayoutZoomBar;
+  end;
 end;
 
 procedure TPreviewPane.HideTextForImage;
@@ -370,18 +570,6 @@ begin
   if FWrapEdit <> nil then FWrapEdit.Visible := False;
 end;
 
-procedure TPreviewPane.SetBarMode(AText: Boolean);
-begin
-  if FBar = nil then Exit;
-  SetTextBarMode(AText);
-  if FZoomFitBtn <> nil then FZoomFitBtn.Visible := not AText;
-  if FZoomOutBtn <> nil then FZoomOutBtn.Visible := not AText;
-  if FZoomInBtn <> nil then FZoomInBtn.Visible := not AText;
-  if FZoomOneBtn <> nil then FZoomOneBtn.Visible := not AText;
-  if FZoomLabel <> nil then FZoomLabel.Visible := not AText;
-  if not AText then LayoutZoomBar;
-end;
-
 procedure TPreviewPane.ShowImage(ABitmap: TBGRABitmap; const AName: string);
 begin
   { The decoded pixels, kept as the zoom reference AND handed to the control once.
@@ -389,50 +577,81 @@ begin
     whole point of stretching in the paint. }
   FreeAndNil(FImageSource);
   FImageSource := ABitmap;
+  FFileType.Caption := UpperCase(Copy(ExtractFileExt(AName), 2, MaxInt)) +
+    '  ·  ' + IntToStr(ABitmap.Width) + ' × ' + IntToStr(ABitmap.Height);
   FImage.Picture.Bitmap.PixelFormat := pf32bit;
   FImage.Picture.Bitmap.SetSize(ABitmap.Width, ABitmap.Height);
   ABitmap.Draw(FImage.Picture.Bitmap.Canvas, 0, 0, False);
   HideTextForImage;
-  { The bar carries the zoom controls now, so it stays for images too. It is
-    shown BEFORE the first fit, because the fit measures the area it leaves. }
-  if FBar <> nil then
-  begin
-    FBar.Visible := True;
-    SetBarMode(False);
-  end;
+  FBar.Visible := False;
+  FZoomBar.Visible := False;
   if FHint <> nil then FHint.Visible := False;
   FImage.Visible := True;
-  FImageZoom := ImageFitZoom;
-  FImagePanX := 0;
-  FImagePanY := 0;
-  ApplyImageZoom;
-  FImage.Invalidate;
+  SizeImageDetails;
+  ZoomFitClick(nil);
 end;
 
 procedure TPreviewPane.ClearImage;
 begin
+  FZoomBar.Visible := False;
+  FDragActive := False;
   if FImage <> nil then
   begin
     FImage.Visible := False;
     FImage.Picture.Clear;
   end;
   FreeAndNil(FImageSource);
+  FDetails.Height := DetailsHeight;
+end;
+
+function TPreviewPane.VisibleImageRect: TRect;
+begin
+  Result := TRect.Intersect(FImage.BoundsRect, Rect(0, PreviewImageAreaTop,
+    ClientWidth, PreviewImageAreaTop + PreviewImageAreaH));
 end;
 
 procedure TPreviewPane.LayoutZoomBar;
 var
-  W, X: Integer;
+  W, X, Y: Integer;
+  R: TRect;
 begin
-  if (FBar = nil) or (FZoomFitBtn = nil) then Exit;
-  W := FZoomOutBtn.Width + 2 + FZoomInBtn.Width + 2 + FZoomFitBtn.Width + 2 +
-       FZoomOneBtn.Width;
-  X := (FBar.ClientWidth - W - FZoomLabel.Width - 6) div 2;
-  if X < 4 then X := 4;
-  FZoomOutBtn.Left := X;
-  FZoomInBtn.Left := FZoomOutBtn.Left + FZoomOutBtn.Width + 2;
-  FZoomFitBtn.Left := FZoomInBtn.Left + FZoomInBtn.Width + 2;
-  FZoomOneBtn.Left := FZoomFitBtn.Left + FZoomFitBtn.Width + 2;
-  FZoomLabel.Left := FZoomOneBtn.Left + FZoomOneBtn.Width + 6;
+  { A zoom step changes the picture bounds and can trigger another LCL
+    layout. Keep the clicked button under the pointer for the next step. }
+  if FZoomBar.Visible and FZoomBar.MouseInClient and
+     ClientRect.Contains(FZoomBar.BoundsRect) then Exit;
+  R := VisibleImageRect;
+  FZoomLabel.Visible := ClientWidth >= 208;
+  if FZoomLabel.Visible then W := 200 else W := 148;
+  X := EnsureRange(R.CenterPoint.X - W div 2, 0, Max(0, ClientWidth - W));
+  Y := Max(R.Top, R.Bottom - FZoomBar.Height - 8);
+  { Leave a tiny image visible, with no gap to cross to reach the buttons. }
+  if R.Height < FZoomBar.Height * 2 then
+    Y := Min(R.Bottom, PreviewImageAreaTop + PreviewImageAreaH - FZoomBar.Height);
+  FZoomBar.SetBounds(X, Y, W, FZoomBar.Height);
+end;
+
+procedure TPreviewPane.ImageMouseEnter(Sender: TObject);
+begin
+  if not FImage.Visible or FDragActive then Exit;
+  LayoutZoomBar;
+  { The cached corners depend on the photograph under this overlay. }
+  FZoomBar.Invalidate;
+  FZoomBar.Visible := True;
+end;
+
+procedure TPreviewPane.ImageMouseLeave(Sender: TObject);
+var
+  P: TPoint;
+begin
+  if not FZoomBar.Visible then Exit;
+  { LCL reports a leave when crossing from the picture to a button. Treat the
+    picture and its whole overlay as one hover target, even on a narrow photo. }
+  if Showing then
+  begin
+    P := ScreenToClient(Mouse.CursorPos);
+    if FZoomBar.BoundsRect.Contains(P) or VisibleImageRect.Contains(P) then Exit;
+  end;
+  FZoomBar.Visible := False;
 end;
 
 procedure TPreviewPane.ApplyImageZoomCore(ACentre: Boolean);
@@ -483,22 +702,15 @@ begin
 end;
 
 function TPreviewPane.PreviewImageAreaH: Integer;
-var
-  HeadH, FootH: Integer;
 begin
-  Result := 0;
-  if FImage = nil then Exit;
-  HeadH := 0;
-  if FTitle <> nil then HeadH := FTitle.Height;
-  FootH := 0;
-  if (FBar <> nil) and FBar.Visible then FootH := FBar.Height;
-  Result := FImage.Parent.ClientHeight - HeadH - FootH;
+  Result := ClientHeight - PreviewImageAreaTop;
+  if FDetails.Visible then Dec(Result, FDetails.Height);
 end;
 
 function TPreviewPane.PreviewImageAreaTop: Integer;
 begin
   Result := 0;
-  if FTitle <> nil then Result := FTitle.Height;
+  if FHead <> nil then Result := FHead.Height;
 end;
 
 procedure TPreviewPane.SetImageZoomAt(AZoom: Double; AAnchorX, AAnchorY: Integer);
@@ -512,6 +724,7 @@ begin
   { Absolute top-left of the picture in pane coordinates, before the change. }
   CurX := FImage.Left;
   CurY := FImage.Top - PreviewImageAreaTop;
+  FFit := False;
   FImageZoom := AZoom;
   ApplyImageZoomCore(False);
   FImagePanX := ZoomedAnchorPan(AAnchorX, CurX, RestingImageX, Old, AZoom);
@@ -554,8 +767,10 @@ begin
     the edges are visibly inside the pane rather than touching it. }
   if FImage.Parent <> nil then
   begin
-    AW := FImage.Parent.ClientWidth - ImageFitMargin;
-    AH := FImage.Parent.ClientHeight - ImageFitMargin;
+    AW := Max(1, PreviewImageAreaW - 2 * PreviewInset);
+    AH := PreviewImageAreaH;
+    if FDetails.Visible then AH := Max(1, AH - 2)
+    else AH := Max(1, AH - ImageFitMargin);
   end
   else
   begin
@@ -582,6 +797,7 @@ end;
 
 procedure TPreviewPane.ZoomFitClick(Sender: TObject);
 begin
+  FFit := True;
   FImageZoom := ImageFitZoom;
   FImagePanX := 0;
   FImagePanY := 0;
@@ -605,7 +821,11 @@ procedure TPreviewPane.ImageMouseMove(Sender: TObject; Shift: TShiftState;
 var
   Now: TPoint;
 begin
-  if not FDragActive then Exit;
+  if not FDragActive then
+  begin
+    if not FZoomBar.Visible then ImageMouseEnter(Sender);
+    Exit;
+  end;
   Now := FImage.Parent.ScreenToClient(Mouse.CursorPos);
   FImagePanX := FImagePanX + (Now.X - FDragStart.X);
   FImagePanY := FImagePanY + (Now.Y - FDragStart.Y);
@@ -631,7 +851,8 @@ begin
     the picture, so it moves with every zoom step -- feeding it back as an anchor
     made the image chase its own frame. CursorPos is in screen space and is the
     same for every event. }
-  Anchor := FImage.Parent.ScreenToClient(Mouse.CursorPos);
+  Anchor := ScreenToClient(Mouse.CursorPos);
+  Dec(Anchor.Y, PreviewImageAreaTop);
   Inc(FWheelAccum, WheelDelta);
   while FWheelAccum >= 120 do
   begin
@@ -767,13 +988,8 @@ begin
   end;
   FHint.Visible := False;
   FIsText := True;
-  if FImage <> nil then FImage.Visible := False;
-  FreeAndNil(FImageSource);
-  if FBar <> nil then
-  begin
-    FBar.Visible := True;
-    SetBarMode(True);
-  end;
+  ClearImage;
+  FBar.Visible := True;
   UpdateEditorVisibility;
   FEdit.Invalidate;
   if FWrapEdit <> nil then FWrapEdit.Invalidate;
@@ -786,7 +1002,7 @@ begin
   FEdit.Visible := False;
   if FWrapEdit <> nil then FWrapEdit.Visible := False;
   if FBar <> nil then FBar.Visible := False;
-  if FImage <> nil then FImage.Visible := False;
+  ClearImage;
   FHint.Caption := AText;
   FHint.Visible := True;
   FHint.Invalidate;
@@ -818,14 +1034,6 @@ function TPreviewPane.IsTextInput(AControl: TControl): Boolean;
 begin
   Result := (AControl = FEncCombo) or (AControl = FLangCombo) or
     (AControl = FEdit) or (AControl = FWrapEdit);
-end;
-
-procedure TPreviewPane.SetTextBarMode(AText: Boolean);
-begin
-  if FBar = nil then Exit;
-  if FEncCombo <> nil then FEncCombo.Visible := AText;
-  if FWrapBtn <> nil then FWrapBtn.Visible := AText;
-  if FLangCombo <> nil then FLangCombo.Visible := AText;
 end;
 
 procedure TPreviewPane.UpdateEditorVisibility;

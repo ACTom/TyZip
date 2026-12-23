@@ -24,7 +24,7 @@ uses
   tyControls.Types, tyControls.Painter, tyControls.Base, tyControls.Controller,
   tyControls.ScrollBar, tyControls.Columns, tyControls.ImageCollection,
   tyControls.ImageDraw, tyControls.Edit, tyControls.ListView.Layout,
-  tyControls.ListView, tzip.ui.zebra;
+  tyControls.ListView, tzip.ui.zebra, tzip.ui.workspace;
 
 type
   { What the list needs from whoever owns the data. }
@@ -70,6 +70,8 @@ type
     { TTyCustomListView declares these in its PROTECTED section. While this
       class was declared in the same unit as the form, the form could reach them;
       from another unit it cannot, so they are re-published here. }
+    property ViewStyle;
+    property RowHeight;
     property SmallImages;
     property LargeImages;
     property OnItemActivate;
@@ -112,25 +114,15 @@ begin
   if Assigned(FCB.GetImage) then Result := FCB.GetImage(AIndex) else Result := -1;
 end;
 
-{ Zebra rows: a resting TyListViewItem has no fill of its own, so alternating
-  rows get --surface-alt before the inherited selection/hover paint. }
 procedure TArcListView.RenderItem(P: TTyPainter; AIndex: Integer;
   const ACell: TRect; const AStyle: TTyStyleSet; AStates: TTyStateSet);
 var
-  Fill: TTyFill;
-  DisplayPos: Integer;
+  Style: TTyStyleSet;
 begin
-  { AIndex is the ITEM index; sorting makes it differ from the visible row. }
-  DisplayPos := ItemToDisplay(AIndex);
-  if TzZebraRow(AIndex, DisplayPos) and not (tysSelected in AStates) and
-     (ActiveController <> nil) then
-  begin
-    Fill := Default(TTyFill);
-    Fill.Kind := tfkSolid;
-    Fill.Color := ActiveController.Model.ResolveColorToken('--surface-alt', clWhite);
-    P.FillBackground(ACell, Fill, 0);
-  end;
-  inherited RenderItem(P, AIndex, ACell, AStyle, AStates);
+  Style := AStyle;
+  PaintFileCell(P, ACell, Style, AStates, ViewStyle = lvsReport,
+    TzZebraRow(AIndex, ItemToDisplay(AIndex)));
+  inherited RenderItem(P, AIndex, ACell, Style, AStates);
 end;
 
 procedure TArcListView.SetSource(AValue: TArcListSource);

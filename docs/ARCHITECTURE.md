@@ -49,6 +49,7 @@ TyZip 是一个单一 macOS 应用（Lazarus / Free Pascal + LCL Cocoa，控件�
 |---|---|---|
 | `TyZip.lpr` | 入口 | 设 UTF-8 代码页、装语言包、创建 `TMainForm`、`Application.Run`。 |
 | `tzip.main.pas` | UI | `TMainForm`：控件装配、事件接线、每窗状态、遮罩卡片、作业完成分派表、图标定时器。 |
+| `tzip.ui.workspace.pas` | UI | 启动页、标题栏鼠标事件分派、侧栏目录和文件列表的绘制。 |
 | `tzip.dialogs.pas` | UI | 全部模态对话框（密码、文本、注释、搜索、解压、新建、设置、压缩包信息）与 `TZipDialog` 基类。 |
 | `tzip.preview.pane.pas` | UI | 预览窗格控件：只读 SynEdit 查看器、编码/Wrap/Syntax 底栏、图像缩放拖动。 |
 | `tzip.ui.fslist.pas`、`tzip.ui.arclist.pas` | UI | 文件列表（`TTyShellListView` 子类）与压缩包 13 列列表的数据源/回调适配。 |
@@ -137,6 +138,8 @@ ABI v4 引入的详细进度通过 `tz7z_progress_sink` 传递（`struct_size` +
 全程没有 7z CLI：`src/` 里没有任何地方启动 `7z` / `7zz`；仅有的外部进程是 `/usr/bin/open`（Finder 显示、新实例打开）与 `/usr/bin/security`（钥匙串）。
 
 ## 平台与性能约束
+
+窗口左右两栏各有一个 `TTyTitleBar`。右侧工作区始终可见，窗体的 `TitleBar` 指向它。左侧标题栏由 TyControls 自动识别为辅助栏，共用窗口拖动、双击行为和原生窗口按钮。LCL 会优先把鼠标消息交给图形子控件，因此 `TWorkspaceTitleBar.ControlAtPos` 让压缩包图标和标题文字把鼠标按下交给标题栏，悬停提示和工具按钮仍由各自的控件处理。
 
 平台系统调用集中在 `tzip.platform_macos.pas`（NSWorkspace 图标、LaunchServices「打开方式」、版本、内存、空闲时间），由 `tzip.platform.pas` 做门面；带 Cocoa 分支的还有 `tzip.services_macos.pas`（Finder Services）、`tzip.main` 与 `tzip.ui.menu.pas`（应用菜单）、`tzip.ui.scrollguard.pas`（表单滚动）。
 

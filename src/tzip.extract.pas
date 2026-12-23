@@ -203,6 +203,8 @@ function TzIsPartialExtraction(AExtractAll: Boolean;
 
 implementation
 
+uses tzip.i18n;
+
 function DefaultExtractOptions(const ADestination: string): TExtractOptions;
 begin
   Result := Default(TExtractOptions);
@@ -297,10 +299,10 @@ function QuickDestinationLabels: TStringArray;
 begin
   Result := nil;
   SetLength(Result, 4);
-  Result[0] := 'Desktop';
-  Result[1] := 'Downloads';
-  Result[2] := 'Documents';
-  Result[3] := 'Beside the archive';
+  Result[0] := rsDesktop;
+  Result[1] := rsDownloads;
+  Result[2] := rsDocuments;
+  Result[3] := rsBesideArchive;
 end;
 
 function ExtractEntryNameIsSafe(const AEntryName: string): Boolean;

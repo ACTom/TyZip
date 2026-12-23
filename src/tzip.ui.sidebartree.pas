@@ -15,10 +15,10 @@ interface
 
 uses
   Classes, SysUtils,
-  tyControls.Controller, tyControls.TreeView, tyControls.FileSystem;
+  tyControls.Controller, tyControls.TreeView, tyControls.FileSystem, tzip.ui.workspace;
 
 type
-  TFsSidebarTree = class(TTyTreeView)
+  TFsSidebarTree = class(TWorkspaceTree)
   private
     FRootPath: string;
     FRootItem: TTyTreeNodeItem;
