@@ -52,15 +52,21 @@ TyZip 是 macOS 上的归档管理器。打开压缩包后，包内目录像普�
 
 ## 截图
 
-![TyZip 浏览压缩包：左侧包内目录树、中间 13 列详情、右侧语法高亮预览](assets/screenshots/browse.png)
+在 **TyZip 0.4.0** 中选中压缩包里的图片，右侧就会显示预览和文件信息。将鼠标移到图片上即可使用缩放工具。
 
-| 13 列详情，可排序/过滤 | 新建压缩包：格式、级别、加密、分卷 | 包内搜索：名称/内容、通配符/正则 |
-| :---: | :---: | :---: |
-| ![13 列详情](assets/screenshots/column-details.png) | ![新建压缩包](assets/screenshots/create-archive.png) | ![包内搜索](assets/screenshots/search.png) |
+![TyZip 0.4.0 浏览山野露营季.zip，左侧为目录树，中间是默认四列列表，右侧预览湖畔营地.png](assets/screenshots/browse.png)
 
-| 深色主题 |
-| :---: |
-| ![深色主题下的代码预览](assets/screenshots/dark-theme.png) |
+| 启动页与最近打开的压缩包 | 深色模式下的代码预览 |
+| :---: | :---: |
+| ![启动页左侧可打开或新建压缩包，右侧可搜索最近打开的文件](assets/screenshots/welcome.png) | ![直接预览压缩包中的 routes.py，显示行号和 Python 语法高亮](assets/screenshots/dark-theme.png) |
+
+| 新建 7z 压缩包 | 在压缩包中查找图片 |
+| :---: | :---: |
+| ![设置压缩级别、压缩方法、固实压缩块和分卷大小](assets/screenshots/create-archive.png) | ![用通配符 *.jpg 按名称查找图片](assets/screenshots/search.png) |
+
+在工具栏的「…」菜单中选择「显示全部列」，即可查看压缩比、CRC、压缩方法等 **13 列详情**。
+
+![展开全部 13 列，查看每个文件的时间、属性、校验值和加密状态](assets/screenshots/column-details.png)
 
 ## 功能亮点
 
