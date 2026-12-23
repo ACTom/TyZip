@@ -85,6 +85,24 @@ begin
   end;
 end;
 
+procedure TestImplicitFolder;
+var
+  Entries: TArchiveEntries;
+begin
+  { A ZIP can store the files without a separate row for their directory. }
+  Entries := [Entry('docs/sub/a.txt', False, 10), Entry('docs/sub2/b.txt', False, 20),
+    Entry('docs/sub/deep/c.txt', False, 30)];
+  R := TzDragOutRoots(Entries, ['docs/sub', 'docs/sub/a.txt']);
+  EqInt(Length(R), 1, 'implicit folder: one draggable root');
+  if Length(R) <> 1 then Exit;
+  Check(R[0].IsDir, 'implicit folder: stage a directory');
+  EqStr(R[0].EntryName, 'docs/sub', 'implicit folder: path to stage');
+  EqStr(R[0].BaseName, 'sub', 'implicit folder: Finder name');
+  Check((Length(R[0].Indices) = 2) and (R[0].Indices[0] = 0) and
+    (R[0].Indices[1] = 2), 'implicit folder: only its own descendants');
+  Check(R[0].Size = 40, 'implicit folder: subtree size');
+end;
+
 procedure TestUnknownAndEmpty;
 begin
   R := TzDragOutRoots(E, []);
@@ -106,6 +124,7 @@ begin
   TestBaseName;
   TestFileRoots;
   TestFolderRoot;
+  TestImplicitFolder;
   TestUnknownAndEmpty;
 
   WriteLn;

@@ -18,7 +18,7 @@ type
   { One item Finder will receive from the drag: a file, or a folder with its
     whole subtree. Indices are the archive entries to extract. }
   TDragOutRoot = record
-    EntryIndex: Integer;
+    EntryIndex: Integer; { -1 when the folder exists only in child paths }
     EntryName: string;   { path inside the archive, '/'-separated }
     BaseName: string;    { the name Finder shows and writes }
     IsDir: Boolean;
@@ -73,7 +73,6 @@ begin
         Root := J;
         Break;
       end;
-    if Root < 0 then Continue;
 
     { A selected file inside a selected folder is not a second root. }
     IsAncestor := False;
@@ -88,7 +87,15 @@ begin
     end;
     if IsAncestor then Continue;
 
-    E := AEntries[Root];
+    { A listing can infer a folder from its children. Let the subtree
+      lookup below distinguish such a folder from a missing path. }
+    if Root >= 0 then E := AEntries[Root]
+    else
+    begin
+      E := Default(TArchiveEntry);
+      E.Name := Name;
+      E.IsDir := True;
+    end;
     SetLength(Result, Length(Result) + 1);
     with Result[High(Result)] do
     begin
@@ -115,6 +122,8 @@ begin
         Size := E.Size;
       end;
     end;
+    if Length(Result[High(Result)].Indices) = 0 then
+      SetLength(Result, High(Result));
   end;
 end;
 
