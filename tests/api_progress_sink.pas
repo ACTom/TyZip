@@ -154,6 +154,18 @@ begin
     OpenSink.Free;
   end;
 
+  OpenSink := TProbeSink.Create;
+  try
+    OpenSink.Refuse := True;
+    R := TzOpenArchive(Zip, '', A, Err, OpenSink);
+    EqInt(R, TZ7Z_E_CANCEL, 'open: stop format detection on cancellation');
+    EqInt(OpenSink.OpenTicks, 1, 'open: no further probes after cancellation');
+    Check(A = nil, 'open: no cancelled handle');
+  finally
+    A.Free;
+    OpenSink.Free;
+  end;
+
   A := nil;
   if TzOpenArchive(Zip, '', A, Err) <> TZ7Z_OK then
   begin

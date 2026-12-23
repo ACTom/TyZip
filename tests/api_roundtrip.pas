@@ -19,7 +19,7 @@ begin
 end;
 
 var
-  Root, Src, A7, AZ, OutDir, Err, Pw, Inner, InnerOut: string;
+  Root, Src, A7, AZ, OutDir, Err, Pw, Inner, OuterName: string;
   S: TCreateSettings;
   Inputs: array of TZ7ZInput;
   DiskU, ArcU: array of RawByteString;
@@ -30,7 +30,6 @@ var
   R: Integer;
   I: Integer;
   U: RawByteString;
-  FS: TFileStream;
   Buf: array[0..1023] of Byte;
 
   procedure AddFile(const Rel: string; const Data: string);
@@ -42,6 +41,41 @@ var
 
   function AllIndices(Ctx: TArchiveContext): TLongWordArray;
   begin Result := TzAllIndices(Ctx); end;
+
+  procedure AddStub(const AName: string);
+  var
+    Source, Dest: TFileStream;
+  begin
+    Source := TFileStream.Create(Root + '/' + AName, fmOpenRead);
+    try
+      Dest := TFileStream.Create(Root + '/prefixed-' + AName + '.bin', fmCreate);
+      try
+        Dest.WriteAnsiString('stub');
+        Dest.CopyFrom(Source, 0);
+      finally Dest.Free; end;
+    finally Source.Free; end;
+  end;
+
+  procedure CheckOuter(const AName, AFormat: string);
+  var
+    Ctx: TArchiveContext;
+    Error, Dest: string;
+    Code: Integer;
+  begin
+    Code := TzOpenContext(Root + '/' + AName, AName, '', nil, False, '', Ctx, Error);
+    Check(Code = 0, AName + ': open outer archive: ' + Error);
+    if Code <> 0 then Exit;
+    try
+      Check(SameText(Ctx.FormatName, AFormat) and not Ctx.TemporarySource,
+        AName + ': keep outer ' + AFormat + ' (got ' + Ctx.FormatName + ')');
+      Check((Length(Ctx.Entries) = 1) and (Ctx.Entries[0].Name = 'inner.7z'),
+        AName + ': list the inner archive as a file');
+      Dest := Root + '/out-' + AName;
+      Code := TzExtract(Ctx.Archive, [], Dest, '', Error);
+      Check((Code = 0) and FileExists(Dest + '/inner.7z'),
+        AName + ': extract the inner archive: ' + Error);
+    finally Ctx.Free; end;
+  end;
 
 begin
   Fails := 0;
@@ -55,6 +89,17 @@ begin
   AZ := Root + '/test.zip';
   OutDir := Root + '/out';
   if not TzLoadLibrary(ParamStr(0)) then begin WriteLn('no lib'); Halt(2); end;
+
+  { 7-Zip marks Base64 as kByExtOnlyOpen. Trying every handler on
+    arbitrary text used to accept this same payload as an archive. }
+  AddFile('encoded.txt', StringOfChar('A', 76) + LineEnding + StringOfChar('A', 76));
+  R := TzOpenArchive(Src + '/encoded.txt', '', A, Err);
+  Check(R = TZ7Z_E_NOT_ARCHIVE, 'ignore Base64 in a plain text file');
+  A.Free;
+  Check(RenameFile(Src + '/encoded.txt', Src + '/encoded.b64'), 'rename Base64 fixture');
+  R := TzOpenArchive(Src + '/encoded.b64', '', A, Err);
+  Check((R = TZ7Z_OK) and SameText(A.FormatName, 'Base64'), 'honour the Base64 extension');
+  A.Free;
 
   SetLength(Inputs, 4);
   SetLength(DiskU, 4); SetLength(ArcU, 4);
@@ -200,6 +245,44 @@ begin
     R := TzOpenArchive(Root + '/inner-extracted.7z', '', A, Err);
     Check((R = 0) and (A.Count = 1), 'reopen inner');
     if R = 0 then A.Free;
+  end;
+
+  { Store the inner signature verbatim. Format detection must still
+    identify the outer container, whatever its name. }
+  S.FormatName := 'zip'; S.Level := 0;
+  for OuterName in ['outer.ZIP', 'no-extension', 'misnamed.7z', 'misnamed.gz',
+    'misnamed.tar.gz', 'app.apk'] do
+  begin
+    R := TzCreate(Root + '/' + OuterName, S, Inputs, Err);
+    Check(R = 0, 'store inner 7z in ' + OuterName + ': ' + Err);
+    if R = 0 then CheckOuter(OuterName, 'zip');
+  end;
+
+  S.VolumeSize := 128;
+  R := TzCreate(Root + '/parts.zip', S, Inputs, Err);
+  Check((R = 0) and FileExists(Root + '/parts.zip.002'), 'split the outer zip: ' + Err);
+  if R = 0 then CheckOuter('parts.zip.001', 'zip');
+
+  S := Default(TCreateSettings);
+  S.FormatName := 'tar'; S.Level := -1;
+  R := TzCreate(Root + '/outer.data', S, Inputs, Err);
+  Check(R = 0, 'store inner 7z in tar: ' + Err);
+  if R = 0 then CheckOuter('outer.data', 'tar');
+
+  { Probing an encrypted member must not ask for a password to open its
+    unencrypted container. }
+  DiskU[0] := UTF8Encode(Root + '/enc.7z');
+  Inputs[0].DiskPath := PAnsiChar(DiskU[0]);
+  S.FormatName := 'zip'; S.Level := 0;
+  R := TzCreate(Root + '/locked-member.bin', S, Inputs, Err);
+  Check(R = 0, 'store encrypted 7z in zip: ' + Err);
+  if R = 0 then CheckOuter('locked-member.bin', 'zip');
+
+  { A leading stub still requires signature search. }
+  for OuterName in ['outer.ZIP', 'locked-member.bin'] do
+  begin
+    AddStub(OuterName);
+    CheckOuter('prefixed-' + OuterName + '.bin', 'zip');
   end;
 
   WriteLn('FAILS=', Fails);

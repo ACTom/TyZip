@@ -11,7 +11,6 @@
 # output is left alone.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VENDOR="$ROOT/vendor/7zip-26.03"
 TARGET="${TYZIP_TARGET:-x86_64-darwin}"
 CXX="${CXX:-clang++}"
 # The app claims macOS 11+, so the bridge must not require a newer dyld: the
@@ -59,6 +58,9 @@ if [[ ! -f "$PATCHED_CPP/7zip/PropID.h" ]]; then
 fi
 
 cd "$ROOT/backend"
+# Compile the official single-layer opener into the bridge. Only export
+# the TyZip C ABI so the linker can discard unused 7-Zip client routines.
+CLIENT="$PATCHED_CPP/7zip/UI/Common"
 # Word-split on purpose: ARCH_FLAGS is empty for x86_64 and "-arch arm64" for
 # the cross build.  (An array would be safer, but bash 3.2 + set -u treats an
 # empty array expansion as an unbound variable.)
@@ -66,15 +68,21 @@ cd "$ROOT/backend"
 "$CXX" $ARCH_FLAGS -std=c++11 -O2 -fPIC -dynamiclib \
   -mmacosx-version-min="$MACOSX_MIN" \
   -DENV_MACOSX -DENV_UNIX -DENV_HAVE_WCHAR__H -DENV_HAVE_WCTYPE_H \
-  -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_REENTRANT \
-  -I. -I"$PATCHED_CPP" -I"$VENDOR/CPP" \
+  -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_REENTRANT -DZ7_EXTERNAL_CODECS \
+  -I. -I"$PATCHED_CPP" \
   tz7z.cpp \
-  "$VENDOR/CPP/Common/UTFConvert.cpp" \
-  "$VENDOR/CPP/Common/MyString.cpp" \
-  "$VENDOR/CPP/7zip/Common/MultiOutStream.cpp" \
-  "$VENDOR/CPP/7zip/Common/FileStreams.cpp" \
-  "$VENDOR/CPP/7zip/Archive/Common/MultiStream.cpp" \
+  "$CLIENT/OpenArchive.cpp" \
+  "$CLIENT/LoadCodecs.cpp" \
+  "$CLIENT/DefaultName.cpp" \
+  "$CLIENT/SetProperties.cpp" \
+  "$PATCHED_CPP/Windows/DLL.cpp" \
+  "$PATCHED_CPP/Common/UTFConvert.cpp" \
+  "$PATCHED_CPP/Common/MyString.cpp" \
+  "$PATCHED_CPP/7zip/Common/MultiOutStream.cpp" \
+  "$PATCHED_CPP/7zip/Common/FileStreams.cpp" \
+  "$PATCHED_CPP/7zip/Archive/Common/MultiStream.cpp" \
   "$SEVEN" \
+  -Wl,-dead_strip '-Wl,-exported_symbol,_tz7z_*' \
   -o "$OUTDIR/libtz7z.dylib" -ldl
 
 # The id the bridge was linked against differs per target (the vendored x86

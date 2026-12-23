@@ -1,8 +1,7 @@
 // tz7z.cpp - C ABI bridge to the 7-Zip archive engine.
 //
-// This is deliberately a small, dependency-free bridge.  It links to the real
-// 7-Zip shared library (lib7z.dylib / 7z.so) and talks to its COM-style
-// interfaces; everything exposed to the application is plain C.
+// The official 7-Zip client code selects the format. Archive handlers live
+// in the bundled 7z.so. Everything exposed to the application is plain C.
 //
 // Based on the public-domain-ish 7-Zip Client7z sample, heavily rewritten for
 // UTF-8, macOS/POSIX file I/O, safe extraction and a flat C API.
@@ -27,6 +26,7 @@
 #include "7zip/Archive/IArchive.h"
 #include "7zip/IPassword.h"
 #include "7zip/PropID.h"
+#include "7zip/UI/Common/OpenArchive.h"
 
 #include "tz7z.h"
 
@@ -40,21 +40,19 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <utime.h>
+#include <dlfcn.h>
 #include <vector>
 #include <algorithm>
 #include <mutex>
 #include <new>
 #include <memory>
+#include <utility>
 
 #ifdef __APPLE__
 #include <sys/param.h>
 #endif
 
-extern "C" {
-HRESULT CreateObject(const GUID *clsid, const GUID *iid, void **outObject);
-HRESULT GetNumberOfFormats(UInt32 *numFormats);
-HRESULT GetHandlerProperty2(UInt32 index, PROPID propID, PROPVARIANT *value);
-}
+extern "C" HRESULT GetHandlerProperty2(UInt32 index, PROPID propID, PROPVARIANT *value);
 
 // Every exported entry point guards its body with these: a C++ exception must
 // never unwind through the C ABI into Free Pascal.  Memory exhaustion and any
@@ -140,11 +138,6 @@ static mode_t DefaultFileMode()
 }
 
 static const UInt32 kUnixAttrib = 0x8000;
-
-/* How far into the file each handler may look for its signature.  8 MB is the
-   7-Zip client default; without it some formats refuse to open files whose
-   header is not at offset 0. */
-static const UInt64 kOpenScanBytes = 1 << 23;
 
 static UString U8(const char *s)
 {
@@ -777,154 +770,37 @@ public:
 // format table
 // ---------------------------------------------------------------------------
 
-struct CFormatInfo
-{
-  UString name;
-  UString ext;
-  UString addExt;
-  GUID clsid;
-  bool update;
-
-  CFormatInfo() : update(false) { memset(&clsid, 0, sizeof(clsid)); }
-};
-
-// The format table is process-wide and was previously filled without any
-// synchronisation: the preview thread and a job thread could both be inside
-// the first load, racing the vector and seeing an empty table.  It is now
-// filled exactly once under a mutex; after that it is read-only, so readers
-// need no lock.  A failed load is NOT cached: the next caller retries.
+// Publish a single read-only registry to both preview and job threads.
+// A failed load leaves it unset so a later caller can retry.
 static std::mutex g_FormatsMutex;
-static std::vector<CFormatInfo> g_Formats;
-static bool g_FormatsLoaded = false;
+static std::unique_ptr<CCodecs> g_ArchiveCodecs;
+static AString g_FormatsJson;
+static AString BuildFormatJson(const CCodecs &codecs);
 
 static bool LoadFormats()
 {
   std::lock_guard<std::mutex> lock(g_FormatsMutex);
-  if (g_FormatsLoaded)
-    return !g_Formats.empty();
+  if (g_ArchiveCodecs)
+    return true;
 
-  UInt32 n = 0;
-  if (GetNumberOfFormats(&n) != S_OK)
+  // Load only the 7z.so dyld already resolved at @loader_path. CCodecs::Load
+  // would search for plugins relative to the host executable instead.
+  Dl_info library;
+  if (!dladdr((const void *)&GetHandlerProperty2, &library) || !library.dli_fname)
     return false;
 
-  std::vector<CFormatInfo> loaded;
-  for (UInt32 i = 0; i < n; i++)
-  {
-    CFormatInfo fi;
-    PROPVARIANT p;
-    InitProp(p);
-    if (GetHandlerProperty2(i, NArchive::NHandlerPropID::kClassID, &p) == S_OK &&
-        p.vt == VT_BSTR && p.bstrVal && SysStringByteLen(p.bstrVal) >= sizeof(GUID))
-    {
-      memcpy(&fi.clsid, p.bstrVal, sizeof(GUID));
-      ClearProp(p);
-      InitProp(p);
-      if (GetHandlerProperty2(i, NArchive::NHandlerPropID::kName, &p) == S_OK &&
-          p.vt == VT_BSTR && p.bstrVal)
-        fi.name = UString(p.bstrVal);
-      ClearProp(p);
-      InitProp(p);
-      if (GetHandlerProperty2(i, NArchive::NHandlerPropID::kExtension, &p) == S_OK &&
-          p.vt == VT_BSTR && p.bstrVal)
-        fi.ext = UString(p.bstrVal);
-      ClearProp(p);
-      InitProp(p);
-      if (GetHandlerProperty2(i, NArchive::NHandlerPropID::kAddExtension, &p) == S_OK &&
-          p.vt == VT_BSTR && p.bstrVal)
-        fi.addExt = UString(p.bstrVal);
-      ClearProp(p);
-      InitProp(p);
-      if (GetHandlerProperty2(i, NArchive::NHandlerPropID::kUpdate, &p) == S_OK &&
-          p.vt == VT_BOOL)
-        fi.update = (p.boolVal != 0);
-      ClearProp(p);
-
-      if (!fi.name.IsEmpty())
-        loaded.push_back(fi);
-    }
-    else
-      ClearProp(p);
-  }
-  if (loaded.empty())
+  std::unique_ptr<CCodecs> codecs(new CCodecs);
+  if (codecs->LoadDll(FString(library.dli_fname), false) != S_OK ||
+      !codecs->Errors.IsEmpty() || codecs->Formats.IsEmpty())
     return false;
-  g_Formats.swap(loaded);
-  g_FormatsLoaded = true;
+
+  // As in CCodecs::Load for a single external library, no cross-plugin
+  // codec callbacks are needed. Keep the UI list in registration order.
+  codecs->NeedSetLibCodecs = false;
+  g_FormatsJson = BuildFormatJson(*codecs);
+  codecs->Formats.Sort();
+  g_ArchiveCodecs = std::move(codecs);
   return true;
-}
-
-static bool ExtListContains(const UString &extList, const AString &extLower)
-{
-  AString list = ToU8(extList);
-  list.MakeLower_Ascii();
-  unsigned pos = 0;
-  while (pos <= list.Len())
-  {
-    int dot = list.Find('.', pos);
-    unsigned end = (dot < 0) ? list.Len() : (unsigned)dot;
-    AString e = list.Mid(pos, end - pos);
-    if (e == extLower)
-      return true;
-    if (dot < 0)
-      break;
-    pos = (unsigned)dot + 1;
-  }
-  return false;
-}
-
-static int FindFormatByExtension(const AString &extLower, bool needUpdate)
-{
-  if (extLower.IsEmpty())
-    return -1;
-  // Prefer a handler that can also update.  Extension lists contain dots.
-  for (int pass = 0; pass < 2; pass++)
-  {
-    for (size_t i = 0; i < g_Formats.size(); i++)
-    {
-      const CFormatInfo &fi = g_Formats[i];
-      if (needUpdate && !fi.update)
-        continue;
-      if (pass == 0)
-      {
-        if (ExtListContains(fi.ext, extLower))
-          return (int)i;
-      }
-      else if (ExtListContains(fi.addExt, extLower))
-        return (int)i;
-    }
-  }
-  return -1;
-}
-
-static int FindFormatByName(const AString &name, bool needUpdate)
-{
-  AString n = name;
-  n.MakeLower_Ascii();
-  for (size_t i = 0; i < g_Formats.size(); i++)
-  {
-    AString fn = ToU8(g_Formats[i].name);
-    fn.MakeLower_Ascii();
-    if (fn == n)
-    {
-      if (needUpdate && !g_Formats[i].update)
-        return -1;
-      return (int)i;
-    }
-  }
-  return -1;
-}
-
-static AString PathExtensionLower(const AString &path)
-{
-  AString name = path;
-  int slash = name.ReverseFind_PathSepar();
-  if (slash >= 0)
-    name = name.Mid((unsigned)slash + 1, name.Len() - (unsigned)slash - 1);
-  int dot = name.ReverseFind('.');
-  if (dot < 0)
-    return AString();
-  AString e = name.Mid((unsigned)dot + 1, name.Len() - (unsigned)dot - 1);
-  e.MakeLower_Ascii();
-  return e;
 }
 
 // Relative path of `path` below `base` ("/"-separated).  Both are known to
@@ -1061,22 +937,23 @@ public:
 
   bool PasswordDefined;
   bool PasswordRequested;
+  bool Cancelled;
   UString Password;
   CProgressTarget *Target;
 
-  COpenCallback() : PasswordDefined(false), PasswordRequested(false), Target(NULL) {}
+  COpenCallback() : PasswordDefined(false), PasswordRequested(false), Cancelled(false), Target(NULL) {}
 
   STDMETHOD(SetTotal)(const UInt64 *files, const UInt64 *bytes)
   {
-    if (Target && !Target->OpenSet(files, bytes, false))
-      return E_ABORT;
-    return S_OK;
+    if (!Cancelled && Target)
+      Cancelled = !Target->OpenSet(files, bytes, false);
+    return Cancelled ? E_ABORT : S_OK;
   }
   STDMETHOD(SetCompleted)(const UInt64 *files, const UInt64 *bytes)
   {
-    if (Target && !Target->OpenSet(files, bytes, true))
-      return E_ABORT;
-    return S_OK;
+    if (!Cancelled && Target)
+      Cancelled = !Target->OpenSet(files, bytes, true);
+    return Cancelled ? E_ABORT : S_OK;
   }
 
   STDMETHOD(CryptoGetTextPassword)(BSTR *password)
@@ -1785,6 +1662,7 @@ public:
 
 struct tz7z_archive
 {
+  CMyComPtr<IInStream> Stream;
   CMyComPtr<IInArchive> Arc;
   AString Path;
   AString FormatName;
@@ -1858,90 +1736,80 @@ static int OpenArchiveInternal(const AString &path, const UString &password,
     return TZ7Z_E_OPEN;
   }
 
-  AString ext = PathExtensionLower(path);
-  int preferred = FindFormatByExtension(ext, false);
-
-  std::vector<int> order;
-  if (preferred >= 0)
-    order.push_back(preferred);
-  for (int i = 0; i < (int)g_Formats.size(); i++)
-    if (i != preferred)
-      order.push_back(i);
-
-  for (size_t attempt = 0; attempt < order.size(); attempt++)
+  CMyComPtr<IInStream> stream;
+  const bool multi = OpenInputVolumes(path, stream);
+  if (!multi)
   {
-    int fi = order[attempt];
-
-    CMyComPtr<IInStream> stream;
-    bool multi = OpenInputVolumes(path, stream);
-    if (!multi)
+    CFileInStream *file = new CFileInStream();
+    stream = file;
+    if (!file->Open(path))
     {
-      CFileInStream *fs = new CFileInStream();
-      if (!fs->Open(path))
-      {
-        delete fs;
-        SetError(err, errCap, "cannot open archive file");
-        return TZ7Z_E_IO;
-      }
-      stream = fs;
+      SetError(err, errCap, "cannot open archive file");
+      return TZ7Z_E_IO;
     }
+  }
 
-    IInArchive *raw = 0;
-    HRESULT hr = CreateObject(&g_Formats[fi].clsid, &IID_IInArchive, (void **)&raw);
-    if (hr != S_OK || !raw)
-      continue;
-    CMyComPtr<IInArchive> arc;
-    arc.Attach(raw);
+  CProgressTarget progressTarget(NULL, NULL, sink, TZ7Z_PH_OPEN);
+  COpenCallback *oc = new COpenCallback();
+  CMyComPtr<IArchiveOpenCallback> openCb = oc;
+  oc->Password = password;
+  oc->PasswordDefined = passwordDefined;
+  oc->Target = &progressTarget;
 
-    CProgressTarget progressTarget(NULL, NULL, sink, TZ7Z_PH_OPEN);
-    COpenCallback *oc = new COpenCallback();
-    CMyComPtr<IArchiveOpenCallback> openCb = oc;
-    oc->Password = password;
-    oc->PasswordDefined = passwordDefined;
-    oc->Target = &progressTarget;
+  // CArc opens exactly one layer. CArchiveLink would also follow main
+  // subfiles, bypassing TyZip's own wrapper policy in TzOpenContext.
+  CIntVector excluded;
+  COpenOptions options;
+  options.codecs = g_ArchiveCodecs.get();
+  options.excludedFormats = &excluded;
+  options.stream = stream;
+  options.callback = openCb;
+  options.props = NULL;
 
-    /* How far into the file each handler may look for its signature.  8 MB is
-       the 7-Zip client default; without it some formats refuse to open small
-       files whose header is not at offset 0. */
-    UInt64 scanSize = kOpenScanBytes;
-    hr = arc->Open(stream, &scanSize, openCb);
-    if (hr == S_OK)
-    {
-      tz7z_archive *a = new tz7z_archive();
-      a->Arc = arc;
-      a->Path = path;
-      a->FormatName = ToU8(g_Formats[fi].name);
-      a->Password = password;
-      a->PasswordDefined = passwordDefined;
-      a->CanUpdate = g_Formats[fi].update;
-      a->IsSplit = multi && IsSplitPartPath(path);
-      a->Clsid = g_Formats[fi].clsid;
-
-      UInt32 n = 0;
-      arc->GetNumberOfItems(&n);
-      for (UInt32 i = 0; i < n && !a->HasEncrypted; i++)
-        if (GetPropBool(arc, i, kpidEncrypted, false))
-          a->HasEncrypted = true;
-
-      *out = a;
-      return TZ7Z_OK;
-    }
-
-    /* A handler only asks for a password when it found an encrypted archive:
-       whether the caller supplied one or not, failing after that point is a
-       password problem, not "this file is not an archive".  The old code only
-       reported it when no password was passed, so a wrong password on a 7z with
-       encrypted headers looked like a foreign file.  Handlers that never ask
-       for a password keep returning TZ7Z_E_NOT_ARCHIVE. */
+  CArc arc;
+  arc.Path = U8(SplitPartBase(path).Ptr());
+  arc.IgnoreSplit = multi;  // the .001 parts are already joined by CMultiStream
+  const HRESULT hr = arc.OpenStream(options);
+  if (oc->Cancelled)
+  {
+    SetError(err, errCap, "cancelled");
+    return TZ7Z_E_CANCEL;
+  }
+  if (hr != S_OK)
+  {
     if (oc->PasswordRequested)
     {
       SetError(err, errCap, passwordDefined ? "wrong password" : "password required");
       return TZ7Z_E_PASSWORD;
     }
+    if (hr == S_FALSE)
+    {
+      SetError(err, errCap, "not a supported archive");
+      return TZ7Z_E_NOT_ARCHIVE;
+    }
+    SetError(err, errCap, "cannot open archive");
+    return hr == E_OUTOFMEMORY ? TZ7Z_E_MEMORY : TZ7Z_E_OPEN;
   }
 
-  SetError(err, errCap, "not a supported archive");
-  return TZ7Z_E_NOT_ARCHIVE;
+  const CArcInfoEx &format = options.codecs->Formats[(unsigned)arc.FormatIndex];
+  std::unique_ptr<tz7z_archive> a(new tz7z_archive);
+  a->Stream = stream;
+  a->Arc = arc.Archive;
+  a->Path = path;
+  a->FormatName = ToU8(format.Name);
+  a->Password = password;
+  a->PasswordDefined = passwordDefined;
+  a->CanUpdate = format.UpdateEnabled;
+  a->IsSplit = multi;
+  a->Clsid = format.ClassID;
+
+  UInt32 n = 0;
+  a->Arc->GetNumberOfItems(&n);
+  for (UInt32 i = 0; i < n && !a->HasEncrypted; i++)
+    if (GetPropBool(a->Arc, i, kpidEncrypted, false))
+      a->HasEncrypted = true;
+  *out = a.release();
+  return TZ7Z_OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -1985,34 +1853,46 @@ static AString JsonEscape(const AString &in)
   return out;
 }
 
+// Preserve the raw extension strings (including '*' placeholders in
+// kAddExtension) for existing callers of the format-list ABI.
+static AString FormatString(UInt32 index, PROPID id)
+{
+  NWindows::NCOM::CPropVariant p;
+  if (GetHandlerProperty2(index, id, &p) == S_OK && p.vt == VT_BSTR && p.bstrVal)
+    return JsonEscape(ToU8(UString(p.bstrVal)));
+  return AString();
+}
+
+static AString BuildFormatJson(const CCodecs &codecs)
+{
+  AString json("[");
+  FOR_VECTOR (i, codecs.Formats)
+  {
+    const CArcInfoEx &f = codecs.Formats[i];
+    if (i) json += ",";
+    json += "{\"name\":\"";
+    json += JsonEscape(ToU8(f.Name));
+    json += "\",\"ext\":\"";
+    json += FormatString(f.FormatIndex, NArchive::NHandlerPropID::kExtension);
+    json += "\",\"addext\":\"";
+    json += FormatString(f.FormatIndex, NArchive::NHandlerPropID::kAddExtension);
+    json += "\",\"update\":";
+    json += f.UpdateEnabled ? "true" : "false";
+    json += "}";
+  }
+  json += "]";
+  return json;
+}
+
 int tz7z_format_json(char *buffer, int capacity)
 {
   TZ7Z_API_TRY
   if (!LoadFormats())
   {
     if (buffer && capacity > 0) buffer[0] = 0;
-    /* -1, not 1: "the engine table failed to load" must be distinguishable from
-       "the table is empty" by the caller. */
     return -1;
   }
-  AString json("[");
-  for (size_t i = 0; i < g_Formats.size(); i++)
-  {
-    if (i) json += ",";
-    json += "{\"name\":\"";
-    AString n = JsonEscape(ToU8(g_Formats[i].name));
-    AString e = JsonEscape(ToU8(g_Formats[i].ext));
-    AString ae = JsonEscape(ToU8(g_Formats[i].addExt));
-    json += n;
-    json += "\",\"ext\":\"";
-    json += e;
-    json += "\",\"addext\":\"";
-    json += ae;
-    json += "\",\"update\":";
-    json += g_Formats[i].update ? "true" : "false";
-    json += "}";
-  }
-  json += "]";
+  const AString &json = g_FormatsJson;
   if (buffer && capacity > 0)
   {
     unsigned copy = (unsigned)capacity - 1;
@@ -3285,8 +3165,7 @@ static int CreateArchiveInternal(const char *archive_path,
     return TZ7Z_E_ARG;
   }
 
-  AString formatName(options->format);
-  int fi = FindFormatByName(formatName, true);
+  int fi = g_ArchiveCodecs->FindOutFormatFromName(U8(options->format));
   if (fi < 0)
   {
     SetError(err, err_capacity, "unsupported or read-only archive format");
@@ -3314,17 +3193,15 @@ static int CreateArchiveInternal(const char *archive_path,
     return TZ7Z_E_IO;
   }
 
-  IOutArchive *rawOut = 0;
-  HRESULT hr = CreateObject(&g_Formats[fi].clsid, &IID_IOutArchive, (void **)&rawOut);
-  if (hr != S_OK || !rawOut)
+  CMyComPtr<IOutArchive> outArc;
+  HRESULT hr = g_ArchiveCodecs->CreateOutArchive((unsigned)fi, outArc);
+  if (hr != S_OK || !outArc)
   {
     SetError(err, err_capacity, "cannot create archive handler");
     return TZ7Z_E_FORMAT;
   }
-  CMyComPtr<IOutArchive> outArc;
-  outArc.Attach(rawOut);
 
-  if (SetCommonProperties(outArc, *options, ToU8(g_Formats[fi].name)) != S_OK)
+  if (SetCommonProperties(outArc, *options, ToU8(g_ArchiveCodecs->Formats[(unsigned)fi].Name)) != S_OK)
   {
     SetError(err, err_capacity, "archive handler rejected compression options");
     return TZ7Z_E_FORMAT;

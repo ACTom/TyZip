@@ -1166,16 +1166,15 @@ begin
     Result[I] := AEntries[I];
 end;
 
-{ True for a compression-only stream: gzip, zstd, xz, bzip2 and friends hold
-  BYTES with no directory structure of their own, so whatever they contain is an
-  opaque stream. Archives proper (tar, zip, 7z, cpio, rpm) have entries and a
-  directory tree even when they happen to hold a single file. }
-
-function TzIsPureCompression(const APath: string): Boolean;
+{ Check the actual 7-Zip handler before interpreting the file's suffix.
+  A ZIP renamed to .gz still owns its directory, even with just one entry. }
+function IsSingleCompressionStream(AArchive: TTzArchive): Boolean;
 begin
-  { The bytes have no directory tree. Which extensions mean that is in the
-    single format table, together with whether such a file can be written. }
-  Result := tzip.formats.TzIsPureCompressionName(APath);
+  if AArchive.Count <> 1 then Exit(False);
+  case LowerCase(AArchive.FormatName) of
+    'gzip', 'bzip2', 'xz', 'zstd', 'lzma', 'lzma86', 'z': Result := True;
+    else Result := False;
+  end;
 end;
 
 function TzOpenContext(const APath, ADisplayName, APassword: string;
@@ -1186,7 +1185,7 @@ var
   A, Inner: TTzArchive;
   Info: TZ7ZEntryInfo;
   Tmp, TmpDir, E2: string;
-  IsWrapper: Boolean;
+  IsStream, IsWrapper: Boolean;
   InnerName, UnwrapName: string;
   Depth: Integer;
   Temps: TStringList;
@@ -1239,14 +1238,15 @@ begin
       document. Without that distinction a 7z holding a single .xlsx was
       unwrapped into the xlsx's ZIP internals, with no parent context to go
       back to (ticket 39). }
-    IsWrapper := (A.Count = 1) and TzIsTarWrapper(APath);
+    IsStream := IsSingleCompressionStream(A);
+    IsWrapper := IsStream and TzIsTarWrapper(APath);
     if IsWrapper then
       { A known ".tar.zst"-style pair. The stream inside is still zstd, so the
         temporary file keeps the SOURCE file's whole suffix; stripping the
         compression extension here produced a ".tar" full of zstd data that would
         not open, which is what hid the tar layer entirely. }
       UnwrapName := ExtractFileName(APath);
-    if not IsWrapper and (A.Count = 1) and TzIsPureCompression(APath) then
+    if IsStream and not IsWrapper and TzIsPureCompressionName(APath) then
     begin
       Info := A.EntryInfo(0);
       { Single-stream handlers (zstd, gzip) report the entry with NO NAME at all,
@@ -1329,7 +1329,7 @@ begin
         an outer .tar.zst was unrolled all the way down to the 7z inside it, and
         the layers in between became unreachable. }
       UnwrapName := '';
-      if TzIsPureCompression(Tmp) and (Inner.Count = 1) then
+      if IsSingleCompressionStream(Inner) and TzIsPureCompressionName(Tmp) then
       begin
         Info := Inner.EntryInfo(0);
         UnwrapName := Inner.EntryName(0);

@@ -127,7 +127,12 @@ ABI v4 引入的详细进度通过 `tz7z_progress_sink` 传递（`struct_size` +
 
 错误分类在 `tzip.api.errors`：成功是 `TZ7Z_OK = 0`，失败是 `TZ7Z_E_ARG` … `TZ7Z_E_UNSUPPORTED` 共 11 个负码；`TzErrorClassOf` 映射到 `TZErrorClass`，`TzErrorClassText` / `TzErrorText` 给文案，调用方按类决定“重试密码 / 报告损坏 / 提示格式不支持”。
 
-格式表（含每个格式能否更新）也来自库而不是硬编码：`tz7z_format_json` 两段式调用（先问长度再取内容），`TzParseFormatsJSON` 解析 `name` / `ext` / `addext` / `update` 得到 `TFormatInfo`，供新建压缩包对话框和格式判断使用；本地硬编码的只有 `tzip.formats` 里那张用于识别与图标的后缀表。
+格式表（含每个格式能否更新）来自 7-Zip。`tz7z_format_json` 两段式调用（先问长度再取内容），`TzParseFormatsJSON` 解析 `name` / `ext` / `addext` / `update` 得到 `TFormatInfo`，供新建压缩包对话框和格式判断使用。
+
+打开归档时，格式识别和自动展开分属两层。
+
+1. **桥接层识别当前层**。`CCodecs::LoadDll` 只加载随应用打包的 `7z.so`。`OpenArchiveInternal` 将文件流或已拼接的分卷流传给 7-Zip 官方的 `CArc::OpenStream`（`UI/Common/OpenArchive.cpp`），由它按后缀、签名、偏移和归档边界选择处理器。逐个放开处理器的搜索范围会导致 ZIP 或 TAR 成员里的文件头抢先命中。
+2. **引擎决定是否继续展开**。`TzOpenContext` 只对单条目的纯压缩流按 `tzip.formats` 的后缀规则尝试展开。例如 `.tar.gz` 直接显示 TAR 内容，只有一个成员的 ZIP 仍显示 ZIP 目录。桥接层不调用会自动跟随主子文件的 `CArchiveLink::Open`，这样 `.deb` 的 control 和 data 成员都能保留。
 
 全程没有 7z CLI：`src/` 里没有任何地方启动 `7z` / `7zz`；仅有的外部进程是 `/usr/bin/open`（Finder 显示、新实例打开）与 `/usr/bin/security`（钥匙串）。
 

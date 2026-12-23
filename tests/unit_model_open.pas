@@ -249,6 +249,53 @@ begin
   Check(FileExists(Path), 'tar.gz: the compound file itself is untouched');
 end;
 
+{ 7-Zip's Ar handler marks data.tar.gz as a Debian package's main subfile.
+  CArchiveLink would follow it automatically. TyZip needs the Ar directory. }
+procedure TestMainSubfileStaysVisible;
+var
+  Ctx: TArchiveContext;
+  Path, Payload, Err: string;
+  F: TFileStream;
+  Data: TMemoryStream;
+
+  procedure Member(const Name: string; const Bytes; Size: Integer);
+  var
+    Header: RawByteString;
+  begin
+    Header := Format('%-16s%-12d%-6d%-6d%-8d%-10d', [Name, 0, 0, 0, 100644, Size]) + #96#10;
+    F.WriteBuffer(Header[1], Length(Header));
+    F.WriteBuffer(Bytes, Size);
+    if Odd(Size) then F.WriteByte(10);
+  end;
+
+const
+  Signature: RawByteString = '!<arch>'#10;
+  Version: RawByteString = '2.0'#10;
+begin
+  Path := Root + '/package.deb';
+  Payload := Root + '/data.tar.gz';
+  if not MakeTarGz(Payload) then Exit;
+  Data := TMemoryStream.Create;
+  try
+    Data.LoadFromFile(Payload);
+    F := TFileStream.Create(Path, fmCreate);
+    try
+      F.WriteBuffer(Signature[1], Length(Signature));
+      Member('debian-binary', Version[1], Length(Version));
+      Member('control.tar.gz', Data.Memory^, Data.Size);
+      Member('data.tar.gz', Data.Memory^, Data.Size);
+    finally F.Free; end;
+  finally Data.Free; end;
+
+  Check(TzOpenContext(Path, 'package.deb', '', nil, False, '', Ctx, Err) = TZ7Z_OK,
+    'deb: package opens');
+  if Ctx = nil then Exit;
+  try
+    EqStr(Ctx.FormatName, 'Ar', 'deb: keep outer format');
+    EqStr(EntryNames(Ctx), 'control.tar.gz;data.tar.gz;', 'deb: show both members');
+  finally Ctx.Free; end;
+end;
+
 { --- an archive inside another archive ----------------------------------- }
 
 procedure TestNested;
@@ -360,6 +407,7 @@ begin
 
   TestPlainArchive;
   TestCompoundTarGz;
+  TestMainSubfileStaysVisible;
   TestNested;
   TestSingleArchiveEntryIsNotUnwrapped;
 

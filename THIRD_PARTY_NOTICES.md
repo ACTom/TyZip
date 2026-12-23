@@ -14,8 +14,9 @@ remain under their own licenses.
 ## 7-Zip 26.03
 
 TyZip links against the official 7-Zip shared library (`7z.so`, built from the
-`Format7zF` bundle) and includes a small C++ bridge (`backend/tz7z.cpp`) that uses
-7-Zip's COM-style interfaces directly. No 7-Zip command-line executable is invoked.
+`Format7zF` bundle). The C++ bridge (`backend/tz7z.cpp`) incorporates 7-Zip's
+client code for archive detection and uses its COM-style interfaces directly.
+No 7-Zip command-line executable is invoked.
 
 7-Zip is Copyright (C) 1999-2026 Igor Pavlov.
 
