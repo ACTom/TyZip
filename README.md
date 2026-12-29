@@ -52,13 +52,19 @@ TyZip 是 macOS 上的归档管理器。打开压缩包后，包内目录像普�
 
 ## 截图
 
-在 **TyZip 0.4.0** 中选中压缩包里的图片，右侧就会显示预览和文件信息。将鼠标移到图片上即可使用缩放工具。
+选中压缩包里的图片，右侧就会显示预览和文件信息。将鼠标移到图片上即可使用缩放工具。
 
-![TyZip 0.4.0 浏览山野露营季.zip，左侧为目录树，中间是默认四列列表，右侧预览湖畔营地.png](assets/screenshots/browse.png)
+![浏览山野露营季.zip，左侧为目录树，中间是默认四列列表，右侧预览湖畔营地.png](assets/screenshots/browse.png)
 
-| 启动页与最近打开的压缩包 | 深色模式下的代码预览 |
+在 **TyZip 0.4.1** 中，选中文本文件就能在右侧阅读内容。预览下方可以切换编码、自动换行和语法高亮。
+
+| 文本预览 · 浅色模式 | 文本预览 · 深色模式 |
 | :---: | :---: |
-| ![启动页左侧可打开或新建压缩包，右侧可搜索最近打开的文件](assets/screenshots/welcome.png) | ![直接预览压缩包中的 routes.py，显示行号和 Python 语法高亮](assets/screenshots/dark-theme.png) |
+| ![浅色模式下预览营地路线.zip 中的 routes.py，显示行号和 Python 语法高亮](assets/screenshots/light-theme.png) | ![深色模式下预览同一份 routes.py，行号、代码和工具栏随主题切换](assets/screenshots/dark-theme.png) |
+
+启动页可以打开或新建压缩包，也可以按名称搜索最近打开的文件。
+
+![启动页左侧可打开或新建压缩包，右侧可搜索最近打开的文件](assets/screenshots/welcome.png)
 
 | 新建 7z 压缩包 | 在压缩包中查找图片 |
 | :---: | :---: |
