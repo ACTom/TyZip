@@ -1,9 +1,10 @@
 program ui_archive_workflow;
 {$mode objfpc}{$H+}
+{$modeswitch objectivec1}
 { Exercise the real form's event bindings, job timer and listing together.
   The runner supplies a private home for settings, recent files and icons. }
 uses
-  cthreads, Interfaces, Forms, Dialogs, tyControls.Dialogs, tyControls.Dialogs.FileDialog, SysUtils, Classes, Controls, ExtCtrls, Graphics, LCLType, LMessages, LCLIntf, BGRABitmap,
+  cthreads, Interfaces, CocoaAll, CocoaPrivate, Forms, Dialogs, tyControls.Dialogs, tyControls.Dialogs.FileDialog, SysUtils, Classes, Controls, ExtCtrls, Graphics, LCLType, LMessages, LCLIntf, BGRABitmap,
   tyControls.Form, tyControls.Types, tyControls.Controller, tyControls.Columns, tyControls.ListView.Layout, tyControls.TreeView, tyControls.Edit, tyControls.GlyphButtons,
   tzip.i18n, tzip.api, tzip.engine,
   tyControls.Button, tyControls.ComboBox, tyControls.CheckBox, tyControls.TyLabel, tzip.dialogs, tzip.preview.pane,
@@ -16,6 +17,8 @@ type
     procedure StartArchiveDragOut; override;
   public
     DragStarts: Integer;
+    PaintedName: string;
+    procedure ObserveDetailsPaint(Sender: TObject);
     property Engine: TTyChromeEngine read FEngine;
   end;
 
@@ -390,6 +393,60 @@ begin
   finally SettingsDlg.Free; end;
 end;
 
+procedure TTestWindow.ObserveDetailsPaint(Sender: TObject);
+var
+  L: TTyLabel;
+begin
+  { LCL also calls OnPaint when Cocoa clips the label out of a partial redraw. }
+  L := Sender as TTyLabel;
+  if NSView(L.Parent.Handle).lclContentView.needsToDrawRect(
+    NSMakeRect(L.Left, L.Top, L.Width, L.Height)) then PaintedName := L.Caption;
+end;
+
+procedure CheckDetailsRepaint;
+var
+  Host: TForm;
+  Pane: TPreviewPane;
+  Details: TWinControl;
+  View: NSView;
+  Item: TListingItem;
+begin
+  Host := TForm.CreateNew(nil);
+  try
+    Host.SetBounds(0, 0, 400, 650);
+    Pane := TPreviewPane.Create(Host);
+    Pane.Align := alClient;
+    Pane.Parent := Host;
+    Details := Pane.FindComponent('ArchiveDetails') as TWinControl;
+    Details.SetBounds(0, 0, Pane.Width, Details.Height);
+    (Details.FindComponent('DetailsName') as TTyLabel).OnPaint := @Window.ObserveDetailsPaint;
+    Pane.ShowArchive('sample.zip', 'zip', 101, 54, 2, False);
+    { Draw into the hidden window's backing store. After the first frame only
+      service redraws requested by the pane, never force a full repaint. }
+    NSView(Pane.Handle).setHidden(False);
+    NSView(Details.Handle).setHidden(False);
+    View := NSView(Details.Handle).lclContentView;
+    View.window.display;
+    View.displayIfNeeded;
+    Check(Window.PaintedName = 'sample.zip', 'the archive name is painted initially');
+    Item := Default(TListingItem);
+    Item.Name := 'first.txt';
+    Pane.ClearDetails;
+    Pane.ShowDetails(Item, '', '12345678');
+    View.displayIfNeeded;
+    Check(Window.PaintedName = Item.Name, 'selecting a file replaces the painted archive name');
+    Item.Name := 'second.txt';
+    Pane.ClearDetails;
+    Pane.ShowDetails(Item, '', '87654321');
+    View.displayIfNeeded;
+    Check(Window.PaintedName = Item.Name, 'switching files repaints details without resizing');
+    Pane.ClearDetails;
+    Pane.ShowArchive('sample.zip', 'zip', 101, 54, 2, False);
+    View.displayIfNeeded;
+    Check(Window.PaintedName = 'sample.zip', 'clearing selection repaints the archive name');
+  finally Host.Free; end;
+end;
+
 procedure CheckImagePreview;
 var
   Pane: TPreviewPane;
@@ -760,6 +817,7 @@ begin
       CheckTitleBar;
       CheckWorkspace;
       CheckArchiveDrag;
+      CheckDetailsRepaint;
       CheckImagePreview;
       CheckExtractRange;
       NavigateSortFilter;

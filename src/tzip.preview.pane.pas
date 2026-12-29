@@ -480,6 +480,9 @@ begin
   end;
   FDetails.Visible := not FExpanded;
   LayoutDetails(nil);
+  { LCL skips label invalidations while ClearDetails has the panel hidden.
+    Cocoa can reuse its old contents when shown, so redraw all detail fields. }
+  FDetails.Invalidate;
 end;
 
 procedure TPreviewPane.ShowArchive(const AName, AFormat: string;
