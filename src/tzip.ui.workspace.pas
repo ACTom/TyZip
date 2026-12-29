@@ -42,6 +42,11 @@ const
     'TyButton.range { background: var(--surface-alt); border: none; color: var(--secondary-ink); } ' +
     'TyButton.range:hover { background: var(--surface-hover); color: var(--on-surface); } ' +
     'TyButton.chosen { background: var(--surface); border-color: var(--border); font-weight: 600; } ' +
+    'TyComboBox.preview, TyButton.preview { background: transparent; color: var(--secondary-ink); ' +
+    'border: none; border-radius: 5px; padding: 2px 6px; font-size: 10px; } ' +
+    'TyComboBox.preview:hover, TyButton.preview:hover { background: var(--surface-hover); } ' +
+    'TyComboBox.preview:focus, TyButton.preview:focus { border: 1px solid var(--accent); } ' +
+    'TyButton.preview:selected { background: mix(var(--surface), var(--accent), 12%); color: var(--accent); } ' +
     'TyBreadcrumbItem { color: alpha(var(--on-surface), 0.76); } ' +
     'TyBreadcrumbItem:hover { color: var(--accent); } ' +
     'TyBreadcrumbItem:selected { color: var(--on-surface); font-weight: 600; } ' +

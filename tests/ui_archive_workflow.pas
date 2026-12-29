@@ -6,12 +6,13 @@ program ui_archive_workflow;
 uses
   cthreads, Interfaces, CocoaAll, CocoaPrivate, Forms, Dialogs, tyControls.Dialogs, tyControls.Dialogs.FileDialog, SysUtils, Classes, Controls, ExtCtrls, Graphics, LCLType, LMessages, LCLIntf, BGRABitmap,
   tyControls.Form, tyControls.Types, tyControls.Controller, tyControls.Columns, tyControls.ListView.Layout, tyControls.TreeView, tyControls.Edit, tyControls.GlyphButtons,
-  tzip.i18n, tzip.api, tzip.engine,
+  SynEdit, SynEditTypes, SynHighlighterIni, tzip.i18n, tzip.api, tzip.engine,
   tyControls.Button, tyControls.ComboBox, tyControls.CheckBox, tyControls.TyLabel, tzip.dialogs, tzip.preview.pane,
   tzip.commands, tzip.ui.arclist, tzip.ui.workspace, tzip.settings, tzip.main;
 
 type
   TArcListAccess = class(TArcListView);
+  TComboAccess = class(TTyComboBox);
   TTestWindow = class(TMainForm)
   protected
     procedure StartArchiveDragOut; override;
@@ -447,6 +448,87 @@ begin
   finally Host.Free; end;
 end;
 
+procedure CheckTextPreview;
+var
+  Pane: TPreviewPane;
+  Normal, Wrapped: TSynEdit;
+  Card, Details: TWinControl;
+  OldMode: string;
+
+  procedure CheckMode(const Mode: string);
+  var
+    Ink, Bg, Value: TColor;
+  begin
+    TyDefaultController.Mode := Mode;
+    Pane.ApplyThemePalette;
+    Bg := Normal.Color;
+    Ink := Normal.Font.Color;
+    Value := (Normal.Highlighter as TSynIniSyn).TextAttri.Foreground;
+    Check((Normal.Gutter.Color = Bg) and (Wrapped.Color = Bg) and
+      (Wrapped.Gutter.Parts[1].MarkupInfo.Background = Bg),
+      Mode + ' preview has one surface behind text and line numbers');
+    Check((Value = (Wrapped.Highlighter as TSynIniSyn).TextAttri.Foreground) and
+      (Blue(Value) > Red(Value)) and (Value <> Ink) and
+      ((Blue(Bg) < Blue(Ink)) = (Mode = 'dark')),
+      Mode + ' INI values use a cool highlight in both editors');
+  end;
+
+  procedure CheckToolbar(W: Integer);
+  begin
+    { The hidden form does not automatically align its children. }
+    Pane.Bar.Width := W;
+    Pane.Bar.OnResize(Pane.Bar);
+    Check((Pane.EncCombo.Left >= 0) and (Pane.EncCombo.BoundsRect.Right <= Pane.WrapButton.Left)
+      and (Pane.WrapButton.BoundsRect.Right <= Pane.LangCombo.Left)
+      and (Pane.LangCombo.BoundsRect.Right <= W), 'text tools fit at width ' + IntToStr(W));
+  end;
+
+begin
+  OldMode := TyDefaultController.Mode;
+  Pane := TPreviewPane.Create(nil);
+  try
+    Pane.Align := alNone;
+    Pane.Parent := Window;
+    Pane.SetBounds(0, 0, 316, 650);
+    Pane.ShowText('sample.ini', TBytes.Create(65, 61, 66), 0, False);
+    Normal := Pane.FindComponent('PreviewEdit') as TSynEdit;
+    Wrapped := Pane.FindComponent('PreviewWrapEdit') as TSynEdit;
+    Card := Pane.Bar.Parent;
+    Check((Card <> Pane) and (Card = Normal.Parent) and (Card = Wrapped.Parent)
+      and Card.Visible and (Card.BorderSpacing.Left = 20) and (Card.BorderSpacing.Right = 20),
+      'both editors and their toolbar sit inside the inset preview');
+    Check((Normal.ExtraLineSpacing > 0) and (Normal.ExtraLineSpacing = Wrapped.ExtraLineSpacing)
+      and not (eoScrollPastEof in Normal.Options + Wrapped.Options),
+      'short text has breathing room without scrolling past the last line');
+    CheckMode('light');
+    CheckMode('dark');
+    CheckMode('light');
+    Pane.Height := 460;
+    Pane.Resize;
+    Details := Pane.FindComponent('ArchiveDetails') as TWinControl;
+    Check(Pane.ClientHeight - Pane.TitleLabel.Parent.Height - Details.Height -
+      Card.BorderSpacing.Bottom - Pane.Bar.Height - Normal.BorderSpacing.Top -
+      Normal.BorderSpacing.Bottom >= 70, 'short panes leave room for text and scrollbars');
+    CheckToolbar(486);
+    Check(Pane.WrapButton.ShowCaption, 'wide toolbars label the wrap icon');
+    CheckToolbar(274);
+    CheckToolbar(150);
+    Check((Pane.EncCombo.Width >= TComboAccess(Pane.EncCombo).FieldWidthFor('UTF-8')) and
+      (Pane.LangCombo.Width >= TComboAccess(Pane.LangCombo).FieldWidthFor('INI')),
+      'the minimum preview width still shows UTF-8 and INI in full');
+    Check((Pane.WrapButton.GlyphName <> '') and not Pane.WrapButton.ShowCaption,
+      'a narrow toolbar retains the wrap icon');
+    Pane.WrapButton.Click;
+    Check(Wrapped.Visible and not Normal.Visible and (Wrapped.Lines.Text = Normal.Lines.Text),
+      'the wrap button switches between identical text views');
+    Pane.ShowHintText('loading');
+    Check(not Card.Visible and not Pane.Bar.Visible, 'hints remove the entire text surface');
+  finally
+    Pane.Free;
+    TyDefaultController.Mode := OldMode;
+  end;
+end;
+
 procedure CheckImagePreview;
 var
   Pane: TPreviewPane;
@@ -818,6 +900,7 @@ begin
       CheckWorkspace;
       CheckArchiveDrag;
       CheckDetailsRepaint;
+      CheckTextPreview;
       CheckImagePreview;
       CheckExtractRange;
       NavigateSortFilter;

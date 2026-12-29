@@ -125,20 +125,13 @@ function TzMakePreviewPalette(ABackground, AText: TColor;
 begin
   Result.Background := ABackground;
   Result.Text := AText;
-  { The theme does not expose a "code editor" surface, so derive one: the
-    gutter is a barely-there shade of the pane, and the selection is the text
-    colour blended into the background so it reads in both light and dark. }
   Result.Dark := (GetRValue(ColorToRGB(ABackground)) +
     GetGValue(ColorToRGB(ABackground)) +
     GetBValue(ColorToRGB(ABackground))) < 3 * 128;
-  { The line-number strip uses the same grey as the window's chrome, so the band
-    and the pane beside it are one continuous surface instead of a lighter strip
-    framed by two darker edges. AGutterBackground comes from the caller, which
-    resolves --surface-chrome; the mix here is only the fallback. }
   if AGutterBackground <> clNone then
     Result.GutterBackground := AGutterBackground
   else
-    Result.GutterBackground := TzMix(ABackground, AText, 0.12);
+    Result.GutterBackground := ABackground;
   if Result.Dark then
     Result.SelectionBackground := TzMix(ABackground, RGBToColor(90, 150, 230), 0.45)
   else
@@ -158,7 +151,7 @@ begin
   { A viewer, not a form field: Menlo is macOS's terminal//editor face and is
     present on every install (unlike Fira/Consolas). }
   AEdit.Font.Name := 'Menlo';
-  if AEdit.Font.Size < 11 then AEdit.Font.Size := 12;
+  AEdit.Font.Size := 10;
   { Gutter.Color only fills the bare strip. Each gutter PART paints its own
     background from its MarkupInfo, and the line-number part fills the whole
     visible strip -- so setting Color alone left the numbers on the part's
@@ -169,10 +162,8 @@ begin
       if Pos('linenumber', LowerCase(AEdit.Gutter.Parts[I].Name)) > 0 then
       begin
         AEdit.Gutter.Parts[I].MarkupInfo.Background := APalette.GutterBackground;
-        { Keep the numbers readable on the new background: the default is a mid
-          grey chosen for white. }
         AEdit.Gutter.Parts[I].MarkupInfo.Foreground :=
-          TzMix(APalette.Text, APalette.Background, 0.35);
+          TzMix(APalette.Text, APalette.Background, 0.46);
       end;
   AEdit.SelectedColor.Background := APalette.SelectionBackground;
   AEdit.SelectedColor.Foreground := APalette.SelectionText;
@@ -796,7 +787,7 @@ begin
      (Pos('hex', N) > 0) or (Pos('octal', N) > 0) or (Pos('binary', N) > 0) then
     Exit(trNumber);
   if (Pos('constant', N) > 0) then Exit(trConstant);
-  if (Pos('heading', N) > 0) then Exit(trHeading);
+  if (Pos('heading', N) > 0) or (N = 'section') then Exit(trHeading);
   if (Pos('reference', N) > 0) or (Pos('link', N) > 0) then Exit(trLink);
   if (Pos('property', N) > 0) or (N = 'prop') or (Pos('variable', N) > 0) or
      (Pos('entity', N) > 0) then Exit(trProp);
@@ -826,29 +817,29 @@ begin
   try
   if APalette.Dark then
   begin
-    Keyword := RGBToColor(198, 120, 221);
-    Str := RGBToColor(152, 195, 121);
-    Comment := RGBToColor(127, 132, 142);
-    Number := RGBToColor(209, 154, 102);
-    Symbol := RGBToColor(86, 182, 194);
-    Constant := RGBToColor(86, 182, 194);
-    Typ := RGBToColor(229, 192, 123);
-    Prop := RGBToColor(224, 108, 117);
-    Link := RGBToColor(97, 175, 239);
-    Heading := RGBToColor(229, 192, 123);
+    Keyword := RGBToColor(155, 189, 249);
+    Str := RGBToColor(131, 199, 189);
+    Comment := RGBToColor(150, 165, 185);
+    Number := RGBToColor(195, 169, 241);
+    Symbol := RGBToColor(162, 179, 200);
+    Constant := RGBToColor(213, 170, 222);
+    Typ := RGBToColor(229, 192, 140);
+    Prop := RGBToColor(141, 196, 226);
+    Link := RGBToColor(137, 189, 245);
+    Heading := RGBToColor(184, 204, 231);
   end
   else
   begin
-    Keyword := RGBToColor(155, 35, 147);
-    Str := RGBToColor(196, 26, 22);
-    Comment := RGBToColor(93, 108, 121);
-    Number := RGBToColor(28, 0, 207);
-    Symbol := RGBToColor(63, 110, 116);
-    Constant := RGBToColor(28, 0, 207);
-    Typ := RGBToColor(150, 80, 0);
-    Prop := RGBToColor(38, 86, 160);
-    Link := RGBToColor(0, 92, 197);
-    Heading := RGBToColor(38, 86, 160);
+    Keyword := RGBToColor(52, 85, 161);
+    Str := RGBToColor(39, 109, 113);
+    Comment := RGBToColor(97, 112, 132);
+    Number := RGBToColor(104, 83, 153);
+    Symbol := RGBToColor(96, 113, 135);
+    Constant := RGBToColor(135, 78, 137);
+    Typ := RGBToColor(141, 88, 35);
+    Prop := RGBToColor(39, 92, 135);
+    Link := RGBToColor(27, 100, 164);
+    Heading := RGBToColor(53, 82, 111);
   end;
   for I := 0 to AHl.AttrCount - 1 do
   begin

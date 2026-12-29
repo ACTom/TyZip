@@ -33,7 +33,7 @@ type
     FHint: TTyLabel;
     FEdit: TSynEdit;
     FWrapEdit: TSynEdit;
-    FBar: TTyPanel;
+    FTextCard, FBar, FToolRule: TTyPanel;
     FEncCombo: TTyComboBox;
     FWrapBtn: TTyGlyphButton;
     FLangCombo: TTyComboBox;
@@ -59,9 +59,11 @@ type
     FZoomLabel: TTyLabel;
     procedure BuildDetails;
     procedure SizeImageDetails;
+    procedure SizeTextDetails;
     procedure LayoutDetails(Sender: TObject);
     procedure CopyChecksum(Sender: TObject);
     procedure SetupEditor(AEdit: TSynEdit);
+    procedure LayoutTextBar(Sender: TObject);
     procedure RefreshText;
     procedure SetHighlighter;
     procedure UpdateEditorVisibility;
@@ -70,7 +72,6 @@ type
     procedure WrapClick(Sender: TObject);
     procedure LanguageChange(Sender: TObject);
     procedure SelectLanguage(AIndex: Integer);
-    procedure HideTextForImage;
     function VisibleImageRect: TRect;
     procedure LayoutZoomBar;
     procedure ImageMouseEnter(Sender: TObject);
@@ -146,6 +147,8 @@ const
   PreviewInset = 20;
 
 type
+  TComboAccess = class(TTyComboBox);
+
   TPreviewImage = class(TImage)
   protected
     procedure Paint; override;
@@ -223,18 +226,22 @@ begin
   FHint.StyleOverride := 'padding: 12px;';
   FHint.Name := 'PreviewHint';
 
-  { Text viewer. A read-only SynEdit rather than a memo: the user asked for
-    editor behaviour (click past the end of a line, line numbers, selection,
-    syntax highlighting) and a themed palette that follows the app's light/dark
-    mode. BorderSpacing keeps it off the pane edge.
-    Two viewers exist: the plain one and one that always wraps. }
+  { The two read-only editors share the same surface and bottom toolbar. }
+  FTextCard := TTyPanel.Create(Self);
+  FTextCard.Parent := Self;
+  FTextCard.Align := alClient;
+  FTextCard.Caption := '';
+  FTextCard.Visible := False;
+  FTextCard.BorderSpacing.Left := PreviewInset;
+  FTextCard.BorderSpacing.Right := PreviewInset;
+  FTextCard.BorderSpacing.Bottom := 4;
+  FTextCard.StyleOverride := 'background: var(--surface); border: 1px solid var(--border); ' +
+    'border-radius: 10px; padding: 0px;';
   FEdit := TSynEdit.Create(Self);
-  FEdit.Parent := Self;
   SetupEditor(FEdit);
   FEdit.Name := 'PreviewEdit';
 
   FWrapEdit := TSynEdit.Create(Self);
-  FWrapEdit.Parent := Self;
   SetupEditor(FWrapEdit);
   FWrapEdit.ScrollBars := ssAutoVertical;
   FWrapEdit.Name := 'PreviewWrapEdit';
@@ -242,66 +249,50 @@ begin
     between the two viewers instead of adding/removing this view. }
   TLazSynEditLineWrapPlugin.Create(FWrapEdit);
 
-  { Only the text controls reserve space at the bottom of the pane. }
   FBar := TTyPanel.Create(Self);
-  FBar.Parent := Self;
+  FBar.Parent := FTextCard;
   FBar.Align := alBottom;
-  FBar.Height := 34;
+  FBar.Height := 39;
+  FBar.BorderSpacing.Left := 1;
+  FBar.BorderSpacing.Right := 1;
+  FBar.BorderSpacing.Bottom := 1;
   FBar.Caption := '';
   FBar.Visible := False;
-  FBar.StyleOverride := SoftPanel;
+  FBar.StyleOverride := 'background: mix(var(--surface), var(--accent), 2%); ' +
+    'border: none; border-radius: 0px 0px 9px 9px; padding: 0px;';
+  WorkspaceRule(FBar, 0, 0, 1, 1).Align := alTop;
 
   FEncCombo := TTyComboBox.Create(Self);
   FEncCombo.Parent := FBar;
   FEncCombo.Style := csDropDownList;
-  FEncCombo.Left := 8;
-  FEncCombo.Top := 5;
-  FEncCombo.Width := 128;
-  FEncCombo.Height := 24;
-  FEncCombo.Anchors := [akLeft, akTop];
+  FEncCombo.StyleClass := 'preview';
+  FEncCombo.ItemWidth := 160;
   FEncCombo.OnChange := @EncChange;
   FEncCombo.Name := 'PreviewEncCombo';
   for I := 0 to PreviewEncodingCount - 1 do
     FEncCombo.Items.Add(PreviewEncodings[I].LabelText);
 
-  { Created right-to-left: the first alRight child ends up right-most.
-    A language PICKER, not a toggle: the extension guess is only a guess, and a
-    user who sees the wrong colours needs to name the language rather than turn
-    highlighting off. "None" is the first entry and means plain text. }
   FLangCombo := TTyComboBox.Create(Self);
   FLangCombo.Parent := FBar;
   FLangCombo.Style := csDropDownList;
-  FLangCombo.Width := 118;
-  FLangCombo.Height := 24;
-  FLangCombo.Top := 5;
+  FLangCombo.StyleClass := 'preview';
+  FLangCombo.ItemWidth := 160;
   FLangCombo.Hint := rsPreviewSyntaxHint;
   FLangCombo.ShowHint := True;
-  FLangCombo.Anchors := [akTop, akRight];
-  FLangCombo.AnchorSide[akRight].Control := FBar;
-  FLangCombo.AnchorSide[akRight].Side := asrRight;
-  FLangCombo.BorderSpacing.Right := 6;
   FLangCombo.OnChange := @LanguageChange;
   FLangCombo.Name := 'PreviewLangCombo';
   for I := 0 to TzPreviewLanguageCount - 1 do
     FLangCombo.Items.Add(TzPreviewLanguageName(I));
 
-  FWrapBtn := TTyGlyphButton.Create(Self);
-  FWrapBtn.Parent := FBar;
-  FWrapBtn.Caption := rsPreviewWrap;
-  FWrapBtn.ShowCaption := True;
-  FWrapBtn.StyleClass := 'ghost';
-  FWrapBtn.AutoSize := False;
-  FWrapBtn.Width := 64;
-  FWrapBtn.Hint := rsPreviewWrapHint;
-  FWrapBtn.ShowHint := True;
-  FWrapBtn.Height := 26;
-  FWrapBtn.Top := 4;
-  FWrapBtn.Anchors := [akTop, akRight];
-  FWrapBtn.AnchorSide[akRight].Control := FLangCombo;
-  FWrapBtn.AnchorSide[akRight].Side := asrLeft;
-  FWrapBtn.BorderSpacing.Right := 4;
-  FWrapBtn.OnClick := @WrapClick;
+  FWrapBtn := WorkspaceButton(Self, FBar, rsPreviewWrap, TyIconWrapText,
+    rsPreviewWrapHint, @WrapClick);
   FWrapBtn.Name := 'PreviewWrapBtn';
+  FWrapBtn.StyleOverride := '';
+  FWrapBtn.StyleClass := 'preview';
+  FWrapBtn.GlyphSize := 16;
+  FWrapBtn.Spacing := 6;
+  FToolRule := WorkspaceRule(FBar, 0, 13, 1, 14);
+  FBar.OnResize := @LayoutTextBar;
 
   FZoomBar := TTyPanel.Create(Self);
   FZoomBar.Name := 'PreviewZoomBar';
@@ -399,30 +390,33 @@ end;
 
 procedure TPreviewPane.LayoutDetails(Sender: TObject);
 var
-  W, InnerW, I, X, Y, Gap, Tail, TextW, Inset: Integer;
+  W, InnerW, I, X, Y, Gap, Tail, TextW, Inset, Tighten: Integer;
   S: TTyStyleSet;
 begin
   W := FDetails.ClientWidth;
   if W < 100 then Exit;
   InnerW := W - 2 * PreviewInset;
-  Gap := (FDetails.Height - DetailsHeight) div 5;
+  { Below the usual 310-point minimum the group gaps are already small.
+    Share the remaining reduction across the six detail rows. }
+  Tighten := Max(0, (310 - FDetails.Height + 5) div 6);
+  Gap := (FDetails.Height + 6 * Tighten - DetailsHeight) div 5;
   FFileName.SetBounds(PreviewInset, 12, InnerW, 25);
   FFileType.SetBounds(PreviewInset, 40, InnerW, 22);
   FInfoRule.SetBounds(PreviewInset, 68 + Gap, InnerW, 1);
-  FSizeRule.SetBounds(PreviewInset, 181 + 3 * Gap, InnerW, 1);
-  FRatio.SetBounds(PreviewInset, 165 + 2 * Gap, InnerW, 6);
+  FSizeRule.SetBounds(PreviewInset, 181 + 3 * Gap - 3 * Tighten, InnerW, 1);
+  FRatio.SetBounds(PreviewInset, 165 + 2 * Gap - 3 * Tighten, InnerW, 6);
   FCopy.Visible := (W > 236) and FCopy.Enabled;
   X := Min(118, W div 3);
   for I := 0 to High(FValues) do
   begin
-    Y := 77 + I * 28 + 2 * Gap;
+    Y := 77 + I * (28 - Tighten) + 2 * Gap;
     if I >= 3 then Inc(Y, 28 + 2 * Gap);
-    FKeys[I].SetBounds(PreviewInset, Y, X - PreviewInset, 25);
+    FKeys[I].SetBounds(PreviewInset, Y, X - PreviewInset, 25 - Tighten);
     Tail := PreviewInset;
     if (I = High(FValues)) and FCopy.Visible then Inc(Tail, 28);
-    FValues[I].SetBounds(X, Y, W - Tail - X, 25);
+    FValues[I].SetBounds(X, Y, W - Tail - X, 25 - Tighten);
   end;
-  FCopy.SetBounds(W - PreviewInset - 26, FValues[5].Top, 26, 25);
+  FCopy.SetBounds(W - PreviewInset - 26, FValues[5].Top, 26, FValues[5].Height);
   { TyControls includes the padding in the minimum width. Recompute it from
     the available space before SetBounds, especially when leaving expanded view. }
   S := TyDefaultController.Model.ResolveStyle('TyButton', '', []);
@@ -515,6 +509,8 @@ end;
 procedure TPreviewPane.SetExpanded(AValue: Boolean);
 begin
   FExpanded := AValue;
+  if AValue then FTextCard.BorderSpacing.Bottom := PreviewInset
+  else FTextCard.BorderSpacing.Bottom := 4;
   FDetails.Visible := not AValue and (FFileName.Caption <> '');
   if AValue then
   begin
@@ -548,13 +544,23 @@ begin
   FDetails.Height := EnsureRange(Min(H - 100, Max(DetailsHeight, H - FitH - 2)), 310, 390);
 end;
 
+procedure TPreviewPane.SizeTextDetails;
+begin
+  { Leave room for the toolbar, scrollbars and text at minimum window height. }
+  FDetails.Height := EnsureRange(ClientHeight - FHead.Height - 136, 274, DetailsHeight);
+end;
+
 procedure TPreviewPane.Resize;
+var
+  Inset: Integer;
 begin
   inherited Resize;
   if (FExtract <> nil) and (Width > 0) then
   begin
-    FEncCombo.Width := Max(65, Min(114, (Width - 92) div 2));
-    FLangCombo.Width := FEncCombo.Width;
+    Inset := EnsureRange((Width - 152) div 2, 4, PreviewInset);
+    FTextCard.BorderSpacing.Left := Inset;
+    FTextCard.BorderSpacing.Right := Inset;
+    if FIsText then SizeTextDetails;
     LayoutDetails(nil);
   end;
   { Keep a zoomed picture centred/covered after the pane changes width. }
@@ -564,13 +570,6 @@ begin
     if FFit then ZoomFitClick(nil) else CentrePreviewImage;
     if FZoomBar.Visible then LayoutZoomBar;
   end;
-end;
-
-procedure TPreviewPane.HideTextForImage;
-begin
-  FIsText := False;
-  if FEdit <> nil then FEdit.Visible := False;
-  if FWrapEdit <> nil then FWrapEdit.Visible := False;
 end;
 
 procedure TPreviewPane.ShowImage(ABitmap: TBGRABitmap; const AName: string);
@@ -585,8 +584,8 @@ begin
   FImage.Picture.Bitmap.PixelFormat := pf32bit;
   FImage.Picture.Bitmap.SetSize(ABitmap.Width, ABitmap.Height);
   ABitmap.Draw(FImage.Picture.Bitmap.Canvas, 0, 0, False);
-  HideTextForImage;
-  FBar.Visible := False;
+  FIsText := False;
+  UpdateEditorVisibility;
   FZoomBar.Visible := False;
   if FHint <> nil then FHint.Visible := False;
   FImage.Visible := True;
@@ -870,14 +869,55 @@ begin
   Handled := True;
 end;
 
+procedure TPreviewPane.LayoutTextBar(Sender: TObject);
+var
+  W, Pad, Gap, WrapW, EncW, LangW, Available, LangX: Integer;
+begin
+  W := FBar.ClientWidth;
+  if W < 100 then Exit;
+  FToolRule.Visible := W >= 190;
+  if FToolRule.Visible then
+  begin
+    Pad := 6;
+    Gap := 12;
+    WrapW := 28;
+    FEncCombo.StyleOverride := '';
+    FWrapBtn.StyleOverride := '';
+  end
+  else
+  begin
+    Pad := 1;
+    Gap := 2;
+    WrapW := 20;
+    FEncCombo.StyleOverride := 'padding: 2px; font-size: 9px;';
+    FWrapBtn.StyleOverride := 'padding: 2px;';
+  end;
+  FLangCombo.StyleOverride := FEncCombo.StyleOverride;
+  EncW := TComboAccess(FEncCombo).FieldWidthFor(FEncCombo.Text);
+  LangW := TComboAccess(FLangCombo).FieldWidthFor(FLangCombo.Text);
+  { Keep both pickers accessible when the pane is narrow or the selected
+    language has a long name. The dropdowns keep their full item width. }
+  FWrapBtn.ShowCaption := EncW + LangW + 88 + 2 * Pad + Gap <= W;
+  if FWrapBtn.ShowCaption then WrapW := 88;
+  Available := W - 2 * Pad - Gap - WrapW;
+  EncW := Min(EncW, Max(Available div 2, Available - LangW));
+  LangW := Min(LangW, Available - EncW);
+  LangX := W - Pad - LangW;
+  FEncCombo.SetBounds(Pad, 6, EncW, 28);
+  FWrapBtn.SetBounds(LangX - Gap - WrapW, 6, WrapW, 28);
+  FToolRule.Left := LangX - Gap div 2;
+  FLangCombo.SetBounds(LangX, 6, LangW, 28);
+end;
+
 { Appearance and behaviour shared by both preview viewers. }
 procedure TPreviewPane.SetupEditor(AEdit: TSynEdit);
 begin
+  AEdit.Parent := FTextCard;
   AEdit.Align := alClient;
-  { Flush to the pane. The 6 px ring around the editor showed the pane's own
-    background as a grey border between the line-number gutter (which is coloured
-    by the editor) and the pane edge, so the gutter looked like a white strip
-    floating on grey. }
+  AEdit.BorderSpacing.Top := 11;
+  AEdit.BorderSpacing.Left := 5;
+  AEdit.BorderSpacing.Right := 5;
+  AEdit.BorderSpacing.Bottom := 3;
   AEdit.BorderStyle := bsNone;
   AEdit.ReadOnly := True;
   AEdit.ScrollBars := ssAutoBoth;
@@ -891,15 +931,17 @@ begin
 
     eoKeepCaretX is what keeps the caret in its column while arrowing through
     lines of different lengths, which is worth having even here. }
-  AEdit.Options := [eoKeepCaretX, eoHideRightMargin,
-    eoScrollPastEof, eoBracketHighlight];
+  { eoScrollPastEof adds a screen of blank lines to the scroll range, which
+    makes even short previews need a vertical scrollbar. }
+  AEdit.Options := [eoKeepCaretX, eoHideRightMargin, eoBracketHighlight];
   AEdit.Options2 := [];
+  AEdit.ExtraLineSpacing := 7;
   AEdit.Gutter.Visible := True;
   AEdit.Gutter.AutoSize := True;
   { SynEdit's gutter is sized from the digit count alone, so the numbers ended up
     touching the first character of a line. Give the column a little air. }
   AEdit.Gutter.LeftOffset := 6;
-  AEdit.Gutter.RightOffset := 8;
+  AEdit.Gutter.RightOffset := 12;
   AEdit.Gutter.Parts[0].Visible := False;   { change marks }
   AEdit.Gutter.Parts[1].Visible := True;    { line numbers }
   { SynEdit ships SynDefaultFontQuality = fqNonAntialiased and copies it into the
@@ -992,7 +1034,7 @@ begin
   FHint.Visible := False;
   FIsText := True;
   ClearImage;
-  FBar.Visible := True;
+  SizeTextDetails;
   UpdateEditorVisibility;
   FEdit.Invalidate;
   if FWrapEdit <> nil then FWrapEdit.Invalidate;
@@ -1002,9 +1044,7 @@ procedure TPreviewPane.ShowHintText(const AText: string);
 begin
   if (FHint = nil) or (FEdit = nil) then Exit;
   FIsText := False;
-  FEdit.Visible := False;
-  if FWrapEdit <> nil then FWrapEdit.Visible := False;
-  if FBar <> nil then FBar.Visible := False;
+  UpdateEditorVisibility;
   ClearImage;
   FHint.Caption := AText;
   FHint.Visible := True;
@@ -1016,21 +1056,19 @@ begin
   FRaw := nil;
   FName := '';
   FIsText := False;
+  UpdateEditorVisibility;
   if FEdit <> nil then
   begin
-    FEdit.Visible := False;
     FEdit.Highlighter := nil;
     if FHighlighter <> nil then FreeAndNil(FHighlighter);
     FEdit.Lines.Clear;
   end;
   if FWrapEdit <> nil then
   begin
-    FWrapEdit.Visible := False;
     FWrapEdit.Highlighter := nil;
     FWrapEdit.Lines.Clear;
   end;
   if FHighlighter2 <> nil then FreeAndNil(FHighlighter2);
-  if FBar <> nil then FBar.Visible := False;
 end;
 
 function TPreviewPane.IsTextInput(AControl: TControl): Boolean;
@@ -1048,12 +1086,14 @@ begin
     FEdit.Visible := FIsText and (not Wrap);
   if FWrapEdit <> nil then
     FWrapEdit.Visible := FIsText and Wrap;
+  FBar.Visible := FIsText;
+  FTextCard.Visible := FIsText;
 end;
 
 procedure TPreviewPane.ApplyThemePalette;
 var
   St: TTyStyleSet;
-  Bg, Ink, Gutter: TColor;
+  Bg, Ink: TColor;
   Pal: TZPreviewPalette;
 begin
   if FEdit = nil then Exit;
@@ -1066,21 +1106,14 @@ begin
     Ink := TyColorToLCL(St.TextColor)
   else
     Ink := clWindowText;
-  { The line-number strip is drawn from the chrome surface, the same colour as
-    the pane furniture around the editor, so the two do not read as different
-    greys side by side. }
-  St := TyDefaultController.Model.ResolveStyle('TyStatusBar', '', []);
-  if St.Background.Kind = tfkNone then
-    Gutter := clNone
-  else
-    Gutter := TyColorToLCL(St.Background.Color);
-  Pal := TzMakePreviewPalette(Bg, Ink, Gutter);
+  Pal := TzMakePreviewPalette(Bg, Ink);
   TzPreviewStyleEditor(FEdit, Pal);
   if FWrapEdit <> nil then TzPreviewStyleEditor(FWrapEdit, Pal);
   if FHighlighter <> nil then
     TzPreviewTintHighlighter(FHighlighter, Pal);
   if FHighlighter2 <> nil then
     TzPreviewTintHighlighter(FHighlighter2, Pal);
+  LayoutTextBar(nil);
 end;
 
 procedure TPreviewPane.SetHighlighter;
@@ -1112,6 +1145,7 @@ begin
   if FEncGuard or (FEncCombo = nil) then Exit;
   if (FEncCombo.ItemIndex < 0) or (FEncCombo.ItemIndex = FEncIndex) then Exit;
   FEncIndex := FEncCombo.ItemIndex;
+  LayoutTextBar(nil);
   try
     RefreshText;
   except

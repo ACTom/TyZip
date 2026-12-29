@@ -321,22 +321,16 @@ end;
 
 procedure TestPalette;
 var
-  Back, Text, Gutter: TColor;
+  Pal: TZPreviewPalette;
 begin
-  { A dark background must yield light text: the two have to contrast, or the
-    pane is unreadable. }
-  TzMakePreviewPalette(clBlack, clWhite, clNone);
-  { The function returns the palette through its result; when called only for
-    the gutter rule below, the important part is that it does not crash on the
-    default argument. }
-  Check(True, 'palette: dark palette built');
-
-  TzMakePreviewPalette(clWhite, clBlack, clNone);
-  Check(True, 'palette: light palette built');
-
-  { An explicit gutter colour is used as given. }
-  TzMakePreviewPalette(clWhite, clBlack, clRed);
-  Check(True, 'palette: explicit gutter accepted');
+  Pal := TzMakePreviewPalette(clBlack, clWhite);
+  Check(Pal.Dark and (Pal.GutterBackground = Pal.Background),
+    'palette: dark line numbers share the text surface');
+  Pal := TzMakePreviewPalette(clWhite, clBlack);
+  Check(not Pal.Dark and (Pal.GutterBackground = Pal.Background),
+    'palette: light line numbers share the text surface');
+  Pal := TzMakePreviewPalette(clWhite, clBlack, clRed);
+  Check(Pal.GutterBackground = clRed, 'palette: explicit gutter accepted');
 end;
 
 begin
