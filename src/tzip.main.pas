@@ -7,7 +7,7 @@ unit tzip.main;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, Graphics, Dialogs, Menus, StdCtrls,
+  Classes, SysUtils, Forms, Controls, Graphics, Dialogs, Menus, StdCtrls, ComCtrls,
   ExtCtrls, LCLType, LCLIntf, FileUtil, DateUtils, Math, IniFiles,
   Clipbrd,
   BGRABitmap, BGRABitmapTypes,
@@ -269,6 +269,7 @@ type
       that can take long runs as a job below. }
     FOverlay: TTyPaintPanel;
     FOverlayCard: TTyPanel;
+    FOpeningIcon: TImage;
     FOverlayTitle: TTyLabel;
     FOverlayDetail: TTyLabel;
     FOverlayStatElapsed: TTyLabel;
@@ -295,9 +296,8 @@ type
     FOverlayReveal: TTimer;
     FOverlayShown: Boolean;
     FOverlayDeterminate: Boolean;
-    { The determinate bar takes over from the spinner only once the worker has
-      reported a total. Header parsing and wrapper unwrapping have no progress
-      of their own, and a bar frozen at 0% explains less than the spinner. }
+    { The worker reports a total only after the header has been read. Until
+      then, show a moving bar when opening an archive and a spinner otherwise. }
     FOverlayProgressSeen: Boolean;
     FOverlayCancelable: Boolean;
     FOverlayTitleText: string;
@@ -1398,8 +1398,10 @@ end;
 
 procedure TMainForm.HideStartupHint;
 begin
-  if (FWelcome <> nil) and FWelcome.Visible then
+  { Either the welcome page or the opening view can precede the workspace. }
+  if FStartupPhase then
   begin
+    FStartupPhase := False;
     FWelcome.ShowWelcome(False);
     if WindowState = wsNormal then
       SetBounds(Max(Screen.WorkAreaLeft, Left - (WorkspaceWidth - Width) div 2),
@@ -2663,7 +2665,6 @@ var
   SameListing: Boolean;
   WasArchive: Boolean;
 begin
-  FStartupPhase := False;
   HideStartupHint;
   if FPathPanel <> nil then FPathPanel.Visible := True;
   ApplySidebarVisibility;
@@ -4128,7 +4129,6 @@ var
   EnterFromFiles: Boolean;
 begin
   if ACtx = nil then Exit;
-  FStartupPhase := False;
   HideStartupHint;
   if FPathPanel <> nil then FPathPanel.Visible := True;
   ApplySidebarVisibility;
@@ -5211,9 +5211,10 @@ procedure TMainForm.CreateOverlay;
     Result.Top := ATop;
     Result.Width := 180;
     Result.Height := 18;
-    Result.Caption := '';
     Result.StyleOverride := 'font-size: 10px; color: var(--muted);';
     Result.Name := AName;
+    { LCL can copy the component name into an empty caption. }
+    Result.Caption := '';
   end;
 
 begin
@@ -5240,33 +5241,19 @@ begin
   FOverlayCard.Parent := FOverlay;
   FOverlayCard.Caption := '';
   FOverlayCard.Visible := False;
-  { No shadow: the default theme has no --shadow token, and a shadow on a
-    windowed child can only paint its own corner gaps with the parent's opaque
-    colour -- that is the black corner the card used to show. }
-  FOverlayCard.StyleOverride :=
-    'background: var(--card-bg); border: 1px solid var(--border); ' +
-    'border-radius: 12px; padding: 0px;';
+  FOpeningIcon := Artwork(FOverlayCard, 'archive.png');
+  FOpeningIcon.Visible := False;
 
   FOverlayTitle := TTyLabel.Create(Self);
   FOverlayTitle.Parent := FOverlayCard;
   FOverlayTitle.AutoSize := False;
-  FOverlayTitle.Left := 20;
-  FOverlayTitle.Top := 16;
-  FOverlayTitle.Width := 400;
-  FOverlayTitle.Height := 22;
   FOverlayTitle.Caption := '';
-  FOverlayTitle.StyleOverride := 'font-size: 12px; font-weight: 600;';
   FOverlayTitle.Name := 'BusyOverlayTitle';
 
   FOverlayDetail := TTyLabel.Create(Self);
   FOverlayDetail.Parent := FOverlayCard;
   FOverlayDetail.AutoSize := False;
-  FOverlayDetail.Left := 20;
-  FOverlayDetail.Top := 40;
-  FOverlayDetail.Width := 400;
-  FOverlayDetail.Height := 20;
   FOverlayDetail.Caption := '';
-  FOverlayDetail.StyleOverride := 'color: var(--muted);';
   FOverlayDetail.Name := 'BusyOverlayDetail';
 
   FOverlayStatElapsed := NewStatLabel(20, 86, 'BusyOverlayElapsed');
@@ -5283,16 +5270,12 @@ begin
   FOverlayCurrent.Top := 148;
   FOverlayCurrent.Width := 400;
   FOverlayCurrent.Height := 18;
-  FOverlayCurrent.Caption := '';
   FOverlayCurrent.StyleOverride := 'font-size: 10px; color: var(--muted);';
   FOverlayCurrent.Name := 'BusyOverlayCurrent';
+  FOverlayCurrent.Caption := '';
 
   FOverlayBar := TTyProgressBar.Create(Self);
   FOverlayBar.Parent := FOverlayCard;
-  FOverlayBar.Left := 20;
-  FOverlayBar.Top := 64;
-  FOverlayBar.Width := 400;
-  FOverlayBar.Height := 10;
   FOverlayBar.Min := 0;
   FOverlayBar.Max := 100;
   FOverlayBar.Position := 0;
@@ -5313,10 +5296,6 @@ begin
   FOverlayCancel := TTyButton.Create(Self);
   FOverlayCancel.Parent := FOverlayCard;
   FOverlayCancel.Caption := rsDlgCancel;
-  FOverlayCancel.Left := 280;
-  FOverlayCancel.Top := 182;
-  FOverlayCancel.Width := 92;
-  FOverlayCancel.Height := 34;
   FOverlayCancel.Visible := False;
   FOverlayCancel.OnClick := @OverlayCancelClick;
   FOverlayCancel.Name := 'BusyOverlayCancel';
@@ -5324,10 +5303,6 @@ begin
   FOverlayPause := TTyButton.Create(Self);
   FOverlayPause.Parent := FOverlayCard;
   FOverlayPause.Caption := rsDlgPause;
-  FOverlayPause.Left := 190;
-  FOverlayPause.Top := 182;
-  FOverlayPause.Width := 92;
-  FOverlayPause.Height := 34;
   FOverlayPause.Visible := False;
   FOverlayPause.OnClick := @OverlayPauseClick;
   FOverlayPause.Name := 'BusyOverlayPause';
@@ -5345,28 +5320,59 @@ end;
 
 procedure TMainForm.LayoutOverlay;
 const
-  CardW = 440;
-  CardH = 236;
+  CardStyle = 'background: var(--card-bg); border: 1px solid var(--border); ' +
+    'border-radius: 12px; padding: 0px;';
 var
-  X, Y: Integer;
+  X, Y, CardW, CardH: Integer;
 begin
   if (FOverlayCard = nil) or (FOverlay = nil) or (FContent = nil) then Exit;
-  { The panel is exactly the card: the smallest opaque area that still catches
-    clicks on it.  Everything around the card stays the real window. }
+  if FOpeningIcon.Visible then
+  begin
+    CardW := 480;
+    CardH := 264;
+    if FStartupPhase then FOverlayCard.StyleOverride := FlatPanel
+    else FOverlayCard.StyleOverride := CardStyle;
+    FOpeningIcon.SetBounds(200, 6, 80, 80);
+    FOverlayTitle.SetBounds(20, 96, 440, 30);
+    FOverlayTitle.Alignment := taCenter;
+    FOverlayTitle.EllipsisPosition := tepPathEllipsis;
+    FOverlayTitle.StyleOverride := 'font-size: 14px; font-weight: 600;';
+    FOverlayBar.SetBounds(40, 142, 400, 8);
+    FOverlayDetail.SetBounds(40, 156, 240, 20);
+    FOverlayDetail.StyleOverride := 'font-size: 10px; color: var(--secondary-ink);';
+    FOverlayStatElapsed.SetBounds(280, 156, 160, 20);
+    FOverlayStatElapsed.Alignment := taRightJustify;
+    FOverlayStatSpeed.SetBounds(40, 177, 240, 18);
+    FOverlayStatEta.SetBounds(280, 177, 160, 18);
+    FOverlayStatEta.Alignment := taRightJustify;
+    FOverlayPause.SetBounds(142, 210, 92, 34);
+    FOverlayCancel.SetBounds(246, 210, 92, 34);
+  end
+  else
+  begin
+    CardW := 440;
+    CardH := 236;
+    FOverlayCard.StyleOverride := CardStyle;
+    FOverlayTitle.SetBounds(20, 16, 400, 22);
+    FOverlayTitle.Alignment := taLeftJustify;
+    FOverlayTitle.EllipsisPosition := tepNone;
+    FOverlayTitle.StyleOverride := 'font-size: 12px; font-weight: 600;';
+    FOverlayDetail.SetBounds(20, 40, 400, 20);
+    FOverlayDetail.StyleOverride := 'color: var(--muted);';
+    FOverlayBar.SetBounds(20, 64, 400, 10);
+    FOverlayStatElapsed.SetBounds(20, 86, 180, 18);
+    FOverlayStatElapsed.Alignment := taLeftJustify;
+    FOverlayStatSpeed.SetBounds(220, 106, 180, 18);
+    FOverlayStatEta.SetBounds(220, 86, 180, 18);
+    FOverlayStatEta.Alignment := taLeftJustify;
+    FOverlayPause.SetBounds(228, 182, 92, 34);
+    FOverlayCancel.SetBounds(328, 182, 92, 34);
+  end;
   X := (FContent.ClientWidth - CardW) div 2;
   Y := (FContent.ClientHeight - CardH) div 2;
-  if X < 0 then X := 0;
-  if Y < 0 then Y := 0;
-  FOverlay.SetBounds(X, Y, CardW, CardH);
+  if FOpeningIcon.Visible and FStartupPhase then Dec(Y, FTitleBar.Height div 2);
+  FOverlay.SetBounds(Max(0, X), Max(0, Y), CardW, CardH);
   FOverlayCard.SetBounds(0, 0, CardW, CardH);
-  if FOverlayCancel.Visible then
-    FOverlayCancel.Left := CardW - FOverlayCancel.Width - 20;
-  if FOverlayPause.Visible then
-  begin
-    FOverlayPause.Left := CardW - FOverlayPause.Width - 20 -
-      FOverlayCancel.Width - 8;
-    if FOverlayPause.Left < 20 then FOverlayPause.Left := 20;
-  end;
 end;
 
 procedure TMainForm.ContentResize(Sender: TObject);
@@ -5396,12 +5402,32 @@ procedure TMainForm.ShowOverlay(const ATitle, ADetail: string;
   ADeterminate, ACancelable: Boolean);
 begin
   if (FOverlay = nil) or (FJob = nil) then Exit;
-  FOverlayTitleText := ATitle;
-  FOverlayDetailText := ADetail;
+  FOpeningIcon.Visible := (FJobPurpose in [jpOpenBrowse, jpOpenInner]) and not FServiceMode;
+  FOverlayStatTotal.Visible := not FOpeningIcon.Visible;
+  FOverlayStatFiles.Visible := not FOpeningIcon.Visible;
+  FOverlayStatPacked.Visible := not FOpeningIcon.Visible;
+  FOverlayCurrent.Visible := not FOpeningIcon.Visible;
+  if FOpeningIcon.Visible then
+  begin
+    if FStartupPhase then
+    begin
+      FWelcome.ShowWelcome(False);
+      FStatus.Visible := False;
+    end;
+    FOverlayTitleText := ADetail;
+    FOverlayDetailText := rsSvcOpening;
+  end
+  else
+  begin
+    FOverlayTitleText := ATitle;
+    FOverlayDetailText := ADetail;
+  end;
   FOverlayDeterminate := ADeterminate;
   FOverlayCancelable := ACancelable;
-  FOverlayTitle.Caption := ATitle;
-  FOverlayDetail.Caption := ADetail;
+  FOverlayTitle.Caption := FOverlayTitleText;
+  FOverlayTitle.Hint := FOverlayTitleText;
+  FOverlayTitle.ShowHint := FOpeningIcon.Visible;
+  FOverlayDetail.Caption := FOverlayDetailText;
   FOverlayCancel.Enabled := ACancelable;
   if FOverlayPause <> nil then
   begin
@@ -5460,7 +5486,8 @@ begin
   FOverlay.BringToFront;
   FOverlayTitle.Caption := FOverlayTitleText;
   FOverlayDetail.Caption := FOverlayDetailText;
-  FOverlayBar.Visible := FOverlayDeterminate and FOverlayProgressSeen;
+  if FOpeningIcon.Visible then FOverlayBar.Style := pbstMarquee;
+  FOverlayBar.Visible := FOpeningIcon.Visible or (FOverlayDeterminate and FOverlayProgressSeen);
   FOverlaySpin.Visible := not FOverlayBar.Visible;
   FOverlaySpin.Active := FOverlaySpin.Visible;
   FOverlayCancel.Visible := FOverlayCancelable;
@@ -5594,6 +5621,7 @@ begin
       FOverlayProgressSeen := True;
       FOverlaySpin.Active := False;
       FOverlaySpin.Visible := False;
+      FOverlayBar.Style := pbstNormal;
       FOverlayBar.Visible := FOverlayDeterminate;
     end;
     Pct := TzProgressPercent(ADone, ATotal);
@@ -5603,12 +5631,12 @@ begin
     else
       Line := Format(rsDlgProgressFmt,
         [TzFormatSize(ADone), TzFormatSize(ATotal), Pct]);
-    if FOverlayDetailText <> '' then
+    if (FOverlayDetailText <> '') and not FOpeningIcon.Visible then
       FOverlayDetail.Caption := FOverlayDetailText + '  ·  ' + Line
     else
       FOverlayDetail.Caption := Line;
   end
-  else
+  else if not FOpeningIcon.Visible then
   begin
     if ADetail <> '' then FOverlayDetail.Caption := ADetail
     else FOverlayDetail.Caption := TzFormatSize(ADone);
@@ -5623,6 +5651,8 @@ begin
   FOverlayShown := False;
   FOverlayProgressSeen := False;
   FOverlayCard.Visible := False;
+  FOverlayBar.Style := pbstNormal;
+  FOverlayBar.AnimationsEnabled := True;
   FOverlaySpin.Active := False;
   FOverlaySpin.Visible := False;
   FOverlayPause.Visible := False;
@@ -5649,6 +5679,7 @@ begin
   FOverlayCancel.Enabled := False;
   FOverlayCancel.Caption := rsDlgCancelling;
   FOverlayPause.Enabled := False;
+  FOverlayBar.AnimationsEnabled := False;
   FOverlayDetail.Caption := rsDlgCancelling;
   if FServiceProgress <> nil then FServiceProgress.SetCancelling;
 end;
@@ -5668,6 +5699,7 @@ begin
     FOverlayPause.Caption := rsDlgResume;
     FOverlayDetail.Caption := rsDlgPaused;
   end;
+  FOverlayBar.AnimationsEnabled := not FJob.Paused;
   if FServiceProgress <> nil then FServiceProgress.SetPaused(FJob.Paused);
 end;
 
@@ -5898,6 +5930,9 @@ begin
   HideOverlay;
 
   if Job = nil then Exit;
+  { Restore the welcome page before a password prompt or error, too. }
+  if FStartupPhase and (Purpose in [jpOpenBrowse, jpOpenInner]) and
+     ((AResult <> TZ7Z_OK) or (Job.Ctx = nil)) then ShowStartupHint;
 
   { A data-encrypted 7z reports a wrong password as a data error, not as
     TZ7Z_E_PASSWORD (#09 keeps the error code honest), so the generic error box
@@ -5930,7 +5965,6 @@ begin
       started a stale archive and the batch summary counted the wrong run. }
     if Purpose in [jpBatchExtract, jpBatchTest] then
       FJobs.NoteResult(Job.DisplayName, TZ7Z_E_CANCEL, '');
-    if FStartupPhase and (Purpose in [jpOpenBrowse, jpOpenInner]) then ShowStartupHint;
     Job.Free;
     ClearQueuedJobs;
     if FJobs.QueuedCount = 0 then FinishBatch;
@@ -6252,9 +6286,8 @@ begin
       else
         ShowError(rsErrCannotOpenArchive + LineEnding + AError);
     end;
-    { A direct launch with an unreadable archive skipped the folder view. }
-    if FStartupPhase then ShowStartupHint
-    else if (FFsList <> nil) and (FFsList.Directory = '') then NavigateFs(GetUserDir);
+    if not FStartupPhase and (FFsList <> nil) and (FFsList.Directory = '') then
+      NavigateFs(GetUserDir);
     Exit;
   end;
   Ctx := AJob.Ctx;

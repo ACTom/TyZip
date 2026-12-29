@@ -337,7 +337,7 @@ begin
   FPaths := APaths;
   FIntro := TTyPanel.Create(Self);
   { The intro occupies the full left edge. The recent list stays in the
-    workspace, under its primary title bar and the opening-progress overlay. }
+    workspace under its primary title bar. }
   FIntro.Parent := AWindow;
   FIntro.Align := alLeft;
   FIntro.Caption := '';
@@ -473,7 +473,6 @@ end;
 
 procedure TWelcomePane.RefreshRecent;
 begin
-  FSearch.Text := '';
   Filter(nil);
 end;
 

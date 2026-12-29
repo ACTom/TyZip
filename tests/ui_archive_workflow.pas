@@ -6,7 +6,7 @@ program ui_archive_workflow;
 uses
   cthreads, Interfaces, CocoaAll, CocoaPrivate, Forms, Dialogs, tyControls.Dialogs, tyControls.Dialogs.FileDialog, SysUtils, Classes, Controls, ExtCtrls, Graphics, LCLType, LMessages, LCLIntf, BGRABitmap,
   tyControls.Form, tyControls.Types, tyControls.Controller, tyControls.Columns, tyControls.ListView.Layout, tyControls.TreeView, tyControls.Edit, tyControls.GlyphButtons,
-  SynEdit, SynEditTypes, SynHighlighterIni, tzip.i18n, tzip.api, tzip.engine,
+  ComCtrls, tyControls.ProgressBar, SynEdit, SynEditTypes, SynHighlighterIni, tzip.i18n, tzip.api, tzip.engine,
   tyControls.Button, tyControls.ComboBox, tyControls.CheckBox, tyControls.TyLabel, tzip.dialogs, tzip.preview.pane,
   tzip.commands, tzip.ui.arclist, tzip.ui.workspace, tzip.settings, tzip.main;
 
@@ -155,6 +155,43 @@ begin
     'welcome left panel and both title bars start at the window top');
   Check(TyDefaultController.Metric('--caption-button-margin', 0) = 20,
     'the system buttons are inset from the window edge');
+end;
+
+procedure CheckOpeningView;
+var
+  Welcome: TControl;
+  Title, Detail: TTyLabel;
+  Bar: TTyProgressBar;
+  Pause, Cancel: TTyButton;
+begin
+  Welcome := Window.FindComponent('Welcome') as TControl;
+  Title := Window.FindComponent('BusyOverlayTitle') as TTyLabel;
+  Detail := Window.FindComponent('BusyOverlayDetail') as TTyLabel;
+  Bar := Window.FindComponent('BusyOverlayBar') as TTyProgressBar;
+  Pause := Window.FindComponent('BusyOverlayPause') as TTyButton;
+  Cancel := Window.FindComponent('BusyOverlayCancel') as TTyButton;
+  Check(not Welcome.Visible and
+    not (Welcome.FindComponent('WelcomeTitleBar') as TControl).Parent.Visible and
+    not (Welcome.FindComponent('RecentSearch') as TControl).Visible,
+    'opening replaces the welcome list, intro and search together');
+  Check(Title.Parent.Visible and (Title.Caption = 'first.zip') and
+    (Title.Alignment = taCenter) and (Title.EllipsisPosition = tepPathEllipsis),
+    'opening keeps the archive name prominent, including its extension');
+  Check(not (Window.FindComponent('BusyOverlayCurrent') as TControl).Visible and
+    not (Window.FindComponent('BusyOverlayFiles') as TControl).Visible,
+    'the first frame has no file statistics over the archive name');
+  Check(Bar.Visible and (Bar.Style = pbstMarquee) and
+    not (Window.FindComponent('BusyOverlaySpin') as TControl).Visible,
+    'opening shows one moving bar until the entry count is known');
+  Check(Pause.Visible and Cancel.Visible and (Pause.Top > Bar.Top) and
+    (Cancel.Left > Pause.Left) and Title.Parent.ClientRect.Contains(Cancel.BoundsRect),
+    'pause and cancel are available below the progress bar');
+  Pause.Click;
+  Check((Detail.Caption = rsDlgPaused) and not Bar.AnimationsEnabled,
+    'pausing the open also stops the progress animation');
+  Pause.Click;
+  Check(Bar.AnimationsEnabled and (Detail.Caption <> rsDlgPaused),
+    'resuming the open restores the running state');
 end;
 
 procedure CheckTitleBar;
@@ -914,12 +951,12 @@ begin
         Assigned(Window.FindComponent('Welcome').FindComponent('RecentSearch')), 'welcome offers recent search');
       CheckWelcomeChrome;
       Application.OnDropFiles(Application, [Home + 'first.zip']);
-      Check((Window.FindComponent('Welcome') as TControl).Visible,
-        'keep the welcome view available while opening can still fail or be cancelled');
+      CheckOpeningView;
       Window.OnDropFiles(Window, [Home + 'first.zip']);
       AwaitListing('inner.zip', 4);
-      Check(not (Window.FindComponent('Welcome') as TControl).Visible,
-        'a successful open replaces the welcome view');
+      Check(not (Window.FindComponent('Welcome') as TControl).Visible and
+        not (Window.FindComponent('BusyOverlayTitle') as TControl).Parent.Visible and
+        (Window.Width > WelcomeWidth), 'a successful open expands to the archive workspace');
       CheckTitleBar;
       CheckWorkspace;
       CheckArchiveDrag;
