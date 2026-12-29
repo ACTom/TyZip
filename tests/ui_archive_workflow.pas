@@ -13,6 +13,7 @@ uses
 type
   TArcListAccess = class(TArcListView);
   TComboAccess = class(TTyComboBox);
+  TWinControlAccess = class(TWinControl);
   TTestWindow = class(TMainForm)
   protected
     procedure StartArchiveDragOut; override;
@@ -537,6 +538,7 @@ var
   Fit, ControlsAt: TRect;
   Handled: Boolean;
   Shot: TBitmap;
+  Source: TBGRABitmap;
   ZoomIn, ZoomFit: TTyGlyphButton;
   Style: TTyStyleSet;
   Item: TListingItem;
@@ -547,6 +549,19 @@ var
     Shot.Canvas.Brush.Color := clLime;
     Shot.Canvas.FillRect(Img.ClientRect);
     Img.Perform(LM_PAINT, WPARAM(Shot.Canvas.Handle), 0);
+  end;
+
+  procedure CheckBarCorners(AColor: TColor);
+  begin
+    Shot.SetSize(Bar.Width, Bar.Height);
+    Shot.Canvas.Brush.Color := clLime;
+    Shot.Canvas.FillRect(Bar.ClientRect);
+    TWinControlAccess(Bar).PaintWindow(Shot.Canvas.Handle);
+    Check((Shot.Canvas.Pixels[0, 0] = AColor) and
+      (Shot.Canvas.Pixels[Bar.Width - 1, 0] = AColor) and
+      (Shot.Canvas.Pixels[0, Bar.Height - 1] = AColor) and
+      (Shot.Canvas.Pixels[Bar.Width - 1, Bar.Height - 1] = AColor),
+      'all four toolbar corners show the image at the current zoom');
   end;
 
 begin
@@ -561,7 +576,11 @@ begin
     Item := Default(TListingItem);
     Item.Name := 'camp.png';
     Pane.ShowDetails(Item, '', '');
-    Pane.ShowImage(TBGRABitmap.Create(800, 600, clRed), Item.Name);
+    { The toolbar corners are over red at Fit and over the blue band at 1:1. }
+    Source := TBGRABitmap.Create(800, 600, clRed);
+    Source.Canvas.Brush.Color := clBlue;
+    Source.Canvas.FillRect(220, 0, 580, 600);
+    Pane.ShowImage(Source, Item.Name);
     Img := Pane.FindComponent('PreviewImage') as TImage;
     Bar := Pane.FindComponent('PreviewZoomBar') as TWinControl;
     Fit := Img.BoundsRect;
@@ -594,6 +613,11 @@ begin
       'zoom clips to the visible corners, leaving the original image intact');
     ZoomFit.Click;
     Check(Img.BoundsRect = Fit, 'fit ignores the floating controls');
+    CheckBarCorners(clRed);
+    (Pane.FindComponent('PreviewZoomOne') as TTyGlyphButton).Click;
+    CheckBarCorners(clBlue);
+    ZoomFit.Click;
+    CheckBarCorners(clRed);
     Check(Assigned(ZoomIn.OnMouseWheel), 'wheel zoom is available over floating controls');
     Handled := False;
     ZoomIn.OnMouseWheel(ZoomIn, [], 120, Point(10, 10), Handled);

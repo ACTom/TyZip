@@ -694,6 +694,9 @@ begin
   FImagePanY := Y - RestingImageY;
   FImage.Left := X;
   FImage.Top := PreviewImageAreaTop + Y;
+  { TyControls caches the pixels behind the rounded corners. Zooming or
+    panning changes them even when the toolbar stays in place. }
+  if FZoomBar.Visible then FZoomBar.Invalidate;
 end;
 
 function TPreviewPane.PreviewImageAreaW: Integer;
