@@ -10,8 +10,12 @@ uses
   tzip.commands, tzip.ui.arclist, tzip.ui.workspace, tzip.settings, tzip.main;
 
 type
+  TArcListAccess = class(TArcListView);
   TTestWindow = class(TMainForm)
+  protected
+    procedure StartArchiveDragOut; override;
   public
+    DragStarts: Integer;
     property Engine: TTyChromeEngine read FEngine;
   end;
 
@@ -22,6 +26,12 @@ var
   Filter: TTyEdit;
   Home: string;
   Passes: Integer;
+
+procedure TTestWindow.StartArchiveDragOut;
+begin
+  { Stop at the handoff to AppKit. The hidden window has no native mouse event. }
+  Inc(DragStarts);
+end;
 
 procedure Check(ACond: Boolean; const AMsg: string);
 begin
@@ -540,6 +550,54 @@ begin
     'clearing selection restores the archive overview');
 end;
 
+procedure CheckArchiveDrag;
+var
+  View: TArcListAccess;
+  Col: TTyColumn;
+  WidthBefore, I: Integer;
+  Divider, Entry: TPoint;
+  OldBounds: TRect;
+
+  function Drag(const AFrom, ATo: TPoint): Integer;
+  begin
+    Window.DragStarts := 0;
+    List.Perform(LM_LBUTTONDOWN, MK_LBUTTON, MakeLParam(AFrom.X, AFrom.Y));
+    List.Perform(LM_MOUSEMOVE, MK_LBUTTON, MakeLParam(ATo.X, ATo.Y));
+    List.Perform(LM_LBUTTONUP, 0, MakeLParam(ATo.X, ATo.Y));
+    Result := Window.DragStarts;
+  end;
+
+begin
+  View := TArcListAccess(List);
+  OldBounds := List.BoundsRect;
+  List.SetBounds(0, 0, 800, 360);
+  I := Row('inner.zip');
+  List.ItemIndex := I;
+  Col := List.Column[Ord(ascName)];
+  WidthBefore := Col.Width;
+  Divider := Point(Col.Span(View.ColumnAxis).Right, View.CurrentMetrics.HeaderH div 2);
+  Check(Drag(Divider, Point(Divider.X - 20, Divider.Y)) = 0,
+    'resizing a column must not drag the selected archive file');
+  Check((Col.Width < WidthBefore) and List.Selected[I],
+    'the divider resizes the column and preserves the selection');
+  Col.Width := WidthBefore;
+
+  Entry := View.ItemCellRect(I).CenterPoint;
+  Check(Drag(Point(Divider.X div 2, Divider.Y), Point(Divider.X div 2, Entry.Y)) = 0,
+    'a header press cannot become a file drag when it crosses a row');
+  Check(Drag(Point(Entry.X, View.ItemCellRect(List.ItemCount - 1).Bottom + 10), Entry) = 0,
+    'selecting from empty space does not start an archive drag');
+  Check(Drag(View.ItemCellRect(0).CenterPoint, Entry) = 0,
+    'the parent row cannot start an archive drag');
+  Check(Drag(Entry, Divider) = 1, 'a file press can drag out across the header');
+  (Window.FindComponent('GridView') as TTyGlyphButton).Click;
+  Check(Drag(View.ItemCellRect(Row('alpha')).CenterPoint, Entry) = 1,
+    'a folder in icon view can still be dragged out');
+  (Window.FindComponent('ListView') as TTyGlyphButton).Click;
+  List.ClearSelection;
+  List.BoundsRect := OldBounds;
+end;
+
 procedure CheckExtractRange;
 var
   Info: TExtractDialogInfo;
@@ -701,6 +759,7 @@ begin
         'a successful open replaces the welcome view');
       CheckTitleBar;
       CheckWorkspace;
+      CheckArchiveDrag;
       CheckImagePreview;
       CheckExtractRange;
       NavigateSortFilter;

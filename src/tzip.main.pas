@@ -164,7 +164,7 @@ type
 
     FFsList: TZipShellListView;
     FArcList: TArcListView;
-    { Armed on a left mouse down in the archive listing; a move past the
+    { Armed on a left mouse down on an archive entry; a move past the
       threshold starts the Cocoa promise drag. }
     FArcDragArmed: Boolean;
     FArcDragStart: TPoint;
@@ -522,7 +522,6 @@ type
       X, Y: Integer);
     procedure ArcListMouseUp(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
-    procedure StartArchiveDragOut;
     function  SelectedArchiveRootNames: TStringArray;
     procedure ArcKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     { Right-click menu for entries INSIDE an archive. The filesystem list has had
@@ -770,6 +769,8 @@ type
       APaths: TStrings): string;
     {$ENDIF}
     procedure ArcPopupCommentClick(Sender: TObject);
+  protected
+    procedure StartArchiveDragOut; virtual;
   public
     constructor Create(AOwner: TComponent); override;
     destructor Destroy; override;
@@ -4881,7 +4882,10 @@ end;
 procedure TMainForm.ArcListMouseDown(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 begin
-  FArcDragArmed := (Button = mbLeft) and (FMode = nkArchive) and (FCtx <> nil);
+  { TyControls fires OnMouseDown before handling header drags or selection.
+    GetItemAt returns -1 for headers and gaps. Row 0 is always "..". }
+  FArcDragArmed := (Button = mbLeft) and (FMode = nkArchive) and (FCtx <> nil)
+    and (FArcList.GetItemAt(X, Y) > 0);
   FArcDragStart := Point(X, Y);
 end;
 
